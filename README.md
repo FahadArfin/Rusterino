@@ -1,12 +1,45 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/logo.svg" width="64" alt="">
+
 # Rusterino
 
-[MIT license](LICENSE) · [Privacy policy and uninstall instructions](PRIVACY.md) · [Code signing policy](CODE_SIGNING.md)
+**Twitch, Kick and YouTube live chat in one native Windows app.**
 
-The MIT license covers Rusterino's own code. Dependencies and third-party emotes retain their respective licenses and rights.
+[![Windows desktop](https://github.com/FahadArfin/Rusterino/actions/workflows/windows.yml/badge.svg)](https://github.com/FahadArfin/Rusterino/actions/workflows/windows.yml)
+[![Release](https://img.shields.io/github/v/release/FahadArfin/Rusterino?color=fc712c&label=Windows%20x64)](https://github.com/FahadArfin/Rusterino/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-444444)](LICENSE)
 
-**[Download Rusterino.exe for Windows x64](https://github.com/FahadArfin/Rusterino/releases/latest/download/Rusterino.exe)** · [ZIP and checksums](https://github.com/FahadArfin/Rusterino/releases/latest)
+**[Download for Windows ↓](https://github.com/FahadArfin/Rusterino/releases/latest/download/Rusterino.exe)** &nbsp; · &nbsp; [Visit the website](https://fahadarfin.github.io/Rusterino/) &nbsp; · &nbsp; [ZIP and checksums](https://github.com/FahadArfin/Rusterino/releases/latest)
 
-A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GDI directly. There is no embedded browser, video player or background service.
+[Get started](#start) &nbsp; / &nbsp; [Memory tests](#memory-tests) &nbsp; / &nbsp; [Shortcuts](#message-field-shortcuts) &nbsp; / &nbsp; [Accounts](#accounts) &nbsp; / &nbsp; [Build](#build)
+
+<a href="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png"><img width="48%" src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png" alt="Rusterino showing a highlighted mention and a hover reply button"></a>
+<a href="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/picker.png"><img width="48%" src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/picker.png" alt="The 7TV tab in Rusterino's emote picker"></a>
+
+<sub>Rusterino on Windows with sample chat and real emote previews. Click either screenshot to enlarge.</sub>
+
+</div>
+
+## What you can do
+
+- **Follow several streams.** Switch tabs or link the same streamer across services. Combine chats when signed in to all three platforms.
+- **Catch a message before it scrolls away.** Adaptive pauses group busy chat into short batches. [Scroll up to read](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/pause.png) and click the banner to catch up.
+- **Reply without losing your place.** Mentions of your account light up in blue. Hover to reply, or use **Ctrl+↑ / ↓** to choose a message.
+- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. Press **Tab** to accept a live suggestion and **Enter** to send.
+
+## Memory tests
+
+Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embedded browser or video player.
+
+| Twitch tabs | Rusterino | Chatterino | Lower median working set with Rusterino |
+| ---: | ---: | ---: | ---: |
+| 1 | **36.1 MiB** | 126.7 MiB | 72% |
+| 3 | **38.3 MiB** | 153.7 MiB | 75% |
+
+Median main-process working set on Windows 11. We ran Rusterino **v0.2.22** and Chatterino **v2.5.6** together as guests for two minutes per scenario, sampling the last 90 seconds. These short tests exclude helper processes and don't predict long sessions. The apps have different features and history limits.
+
+[Full results and limitations](https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md) · [Raw measurements](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/memory.csv) · [Run the test](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/measure.ps1)
 
 ## Start
 
@@ -153,3 +186,9 @@ For SignPath, follow the [code signing policy](CODE_SIGNING.md#maintainer-config
 2. Configure an Entra application for [GitHub OIDC](https://github.com/Azure/login#login-with-openid-connect-oidc-recommended) restricted to `repo:FahadArfin/Rusterino:ref:refs/heads/main`. Grant [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles) only on that profile.
 3. Set Actions repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE`. Set `WINDOWS_SIGNING` to `enabled` last. No private keys or client secrets are needed in GitHub.
 4. Run Windows desktop on main. The signing job timestamps the EXE, checks its signature and rebuilds the ZIP and hashes. Once enabled, a failed signing job blocks publication. Verify the downloaded file with `Get-AuthenticodeSignature .\Rusterino.exe` and check the publisher.
+
+## License and policies
+
+[MIT license](LICENSE) · [Privacy policy and uninstall instructions](PRIVACY.md) · [Code signing policy](CODE_SIGNING.md)
+
+The MIT license covers Rusterino's own code. Dependencies and third-party emotes retain their respective licenses and rights. The website includes [Space Grotesk under the SIL Open Font License](https://github.com/FahadArfin/Rusterino/blob/main/site/fonts/LICENSE).

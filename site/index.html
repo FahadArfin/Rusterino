@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Rusterino — Live stream chat for Windows</title>
+    <meta
+      name="description"
+      content="Read Twitch, Kick and YouTube chats in a lightweight, open-source Windows app written in Rust. Explore the emote picker and see measured memory use."
+    />
+    <meta
+      property="og:image"
+      content="https://fahadarfin.github.io/Rusterino/chat.png"
+    />
+    <link rel="icon" href="rusterino.ico" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="site.js"></script>
+  </head>
+  <body>
+    <header class="wrap">
+      <a class="brand" href="./"
+        ><img src="logo.svg" width="34" height="34" alt="" />Rusterino</a
+      >
+      <nav>
+        <a href="#memory">Benchmarks</a><a href="#guide">Setup</a
+        ><a class="github" href="https://github.com/FahadArfin/Rusterino"
+          ><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.8 2.8 1.3 3.5 1 .1-.7.4-1.2.7-1.5-2.7-.3-5.5-1.3-5.5-6a4.7 4.7 0 0 1 1.3-3.2c-.1-.3-.6-1.6.2-3.3 0 0 1-.3 3.3 1.2a12 12 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.8 1.7.3 3 .2 3.3a4.7 4.7 0 0 1 1.3 3.2c0 4.7-2.8 5.7-5.5 6 .5.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A12 12 0 0 0 12 .5"
+            /></svg
+          >GitHub ↗</a
+        >
+      </nav>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <div class="pitch">
+          <div class="eyebrow">
+            <i></i> OPEN SOURCE &nbsp;/&nbsp; BUILT IN RUST
+          </div>
+          <h1>Live chat.<br /><span>Less clutter.</span></h1>
+          <p>
+            Keep Twitch, Kick and YouTube chat in one lightweight Windows app.
+            Switch streams, find the right emote and slow down a busy chat.
+          </p>
+          <a
+            class="download"
+            href="https://github.com/FahadArfin/Rusterino/releases/latest/download/Rusterino.exe"
+            ><svg
+              width="19"
+              height="19"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                d="M0 2.9 8.2 1.7V9H0zm9.4-1.4L20 0v9H9.4zM0 10.2h8.2v7.9L0 17zm9.4 0H20V20L9.4 18.4z"
+              /></svg
+            >Download for Windows <span>↓</span></a
+          >
+          <div class="fine">
+            Free · x64 · Portable EXE &nbsp;
+            <a href="https://github.com/FahadArfin/Rusterino/releases/latest"
+              >ZIP &amp; checksums ↗</a
+            >
+          </div>
+          <div class="trust">
+            <a href="#verify">Check signing status and verify</a> &nbsp; ·
+            &nbsp; <a href="#memory">Memory test ↓</a>
+          </div>
+        </div>
+        <figure>
+          <div class="stage">
+            <svg
+              class="sky"
+              viewBox="0 0 600 590"
+              preserveAspectRatio="xMidYMid slice"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="sky" x2="0" y2="1">
+                  <stop stop-color="#ff7429" />
+                  <stop offset=".78" stop-color="#ffbc66" />
+                </linearGradient>
+                <pattern
+                  id="dots"
+                  width="7"
+                  height="7"
+                  patternUnits="userSpaceOnUse"
+                >
+                  <circle cx="2" cy="2" r="1" fill="#713216" opacity=".19" />
+                </pattern>
+                <path
+                  id="star"
+                  d="M-2-12H2V-5H5V-2H12V2H5V5H2V12H-2V5H-5V2H-12V-2H-5V-5H-2Z"
+                />
+              </defs>
+              <rect width="600" height="590" fill="url(#sky)" />
+              <rect width="600" height="590" fill="url(#dots)" />
+              <circle cx="335" cy="350" r="269" fill="#ffe3a3" />
+              <circle
+                cx="335"
+                cy="350"
+                r="285"
+                fill="none"
+                stroke="#ffdfa4"
+                stroke-width="2"
+              />
+              <g fill="#fff7cc">
+                <use href="#star" x="47" y="130" />
+                <use href="#star" x="556" y="244" />
+                <use href="#star" x="513" y="50" />
+                <path
+                  d="M0 215h26v-9h27v-8h28v12h15v14H0zm600-85h-27v-10h-18v-10h-34v11h-24v16h103z"
+                />
+              </g>
+              <path
+                fill="#fb833e"
+                d="M0 385h15v-18h16v-21h22v-22h25v-20h20v-9h49v130h285v-50h45v-33h25v-27h22v-16h23v-23h17v-14h18v17h18v311H0Z"
+              />
+              <path
+                fill="#bf4726"
+                d="M0 351h19v14h17v13h17v24h17v11h19v14h23v14h375v-8h30v-20h27v-20h17v-14h22v-18h17v229H0Z"
+              />
+              <path
+                fill="#702824"
+                d="M0 416h19v14h19v15h28v20h30v15h38v14h320v-15h36v-13h30v-15h31v-12h27v-14h22v165H0Z"
+              />
+              <path
+                fill="#2c1b21"
+                d="M0 487h34v18h18v10h37v10h40v15h329v-8h31v-16h34v-13h31v-10h20v-9h26v106H0Z"
+              />
+            </svg>
+            <a id="full" href="chat.png" aria-label="Open full screenshot"
+              ><img
+                id="shot"
+                src="chat.png"
+                alt="Rusterino chat with a highlighted mention and three platform tabs"
+                width="632"
+                height="716"
+            /></a>
+          </div>
+          <div class="switch" role="group" aria-label="Preview a feature">
+            <button aria-pressed="true" data-view="chat">Live chat</button
+            ><button aria-pressed="false" data-view="picker">Emotes</button
+            ><button aria-pressed="false" data-view="pause">Scrollback</button>
+          </div>
+          <figcaption id="caption" aria-live="polite">
+            Sample chat · Hover a message to reply.
+          </figcaption>
+        </figure>
+      </section>
+      <section id="memory">
+        <div class="wrap bench">
+          <div>
+            <div class="eyebrow">01 &nbsp; / &nbsp; MEMORY TEST</div>
+            <h2>How much RAM<br />does it use?</h2>
+            <p>
+              Two Windows apps, the same Twitch channels. We measured each main
+              process once a second for 90 seconds after a 30-second warm-up.
+            </p>
+            <a
+              href="https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md"
+              >Method and full results ↗</a
+            >
+          </div>
+          <div class="chart">
+            <div
+              class="switch"
+              role="group"
+              aria-label="Benchmark channel count"
+            >
+              <button aria-pressed="true" data-n="1">1 channel</button
+              ><button aria-pressed="false" data-n="3">3 channels</button>
+            </div>
+            <div id="bars" aria-live="polite">
+              <div data-count="1">
+                <div class="bar">
+                  <span>Rusterino 0.2.22</span><strong>36.1 MiB</strong>
+                </div>
+                <div class="track"><div style="width: 18.03%"></div></div>
+                <div class="bar">
+                  <span>Chatterino 2.5.6</span><strong>126.7 MiB</strong>
+                </div>
+                <div class="track"><div style="width: 63.34%"></div></div>
+              </div>
+              <div data-count="3" hidden>
+                <div class="bar">
+                  <span>Rusterino 0.2.22</span><strong>38.3 MiB</strong>
+                </div>
+                <div class="track"><div style="width: 19.14%"></div></div>
+                <div class="bar">
+                  <span>Chatterino 2.5.6</span><strong>153.7 MiB</strong>
+                </div>
+                <div class="track"><div style="width: 76.84%"></div></div>
+              </div>
+            </div>
+            <small
+              >Median working set · MiB · Windows 11<br />One paired run per
+              scenario. Memory varies with chat activity, settings and
+              emotes.</small
+            >
+            <a href="benchmarks/memory.csv" download>Download measurements ↓</a>
+          </div>
+        </div>
+      </section>
+      <section id="guide" class="wrap guide">
+        <div>
+          <div class="eyebrow">02 &nbsp; / &nbsp; QUICK START</div>
+          <h2>Get into chat.</h2>
+        </div>
+        <div>
+          <details open>
+            <summary>Which platforms work out of the box?</summary>
+            <p>
+              Open the EXE, press <kbd>Ctrl + T</kbd> and enter a Twitch or Kick
+              channel. Both support guest viewing. Twitch sign-in is built in.
+              Kick sign-in and YouTube require
+              <a href="https://github.com/FahadArfin/Rusterino#accounts"
+                >API setup</a
+              >. Kick polls recent messages and may miss some.
+            </p>
+          </details>
+          <details>
+            <summary>How do I slow down chat?</summary>
+            <p>
+              Right-click the signal bars and choose Off, Light, Balanced or
+              Relaxed. Scroll up to hold your place and click More messages
+              below to glide back.
+            </p>
+          </details>
+          <details>
+            <summary>How do I find emotes?</summary>
+            <p>
+              Press <kbd>Ctrl + E</kbd> to search. Twitch rooms support Twitch,
+              7TV, BTTV and FFZ. Shift-click to insert several. Tab completes a
+              name and Enter sends.
+            </p>
+          </details>
+          <details id="verify">
+            <summary>How do I verify the download?</summary>
+            <p>
+              Check the
+              <a href="https://github.com/FahadArfin/Rusterino/releases/latest"
+                >latest release</a
+              >
+              for signing status. With GitHub CLI installed, run this in your
+              download folder before launching.
+            </p>
+            <code
+              >gh attestation verify Rusterino.exe -R FahadArfin/Rusterino</code
+            >
+            <p>
+              This checks the GitHub build origin. Windows publisher signing is
+              separate.
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="./"
+        ><img src="logo.svg" width="26" height="26" alt="" />Rusterino</a
+      ><a href="https://github.com/FahadArfin/Rusterino/blob/main/PRIVACY.md"
+        >Privacy</a
+      ><a
+        href="https://github.com/FahadArfin/Rusterino/blob/main/CODE_SIGNING.md"
+        >Code signing policy</a
+      ><a href="https://github.com/FahadArfin/Rusterino/blob/main/LICENSE"
+        >MIT license</a
+      >
+    </footer>
+  </body>
+</html>
