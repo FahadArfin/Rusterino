@@ -67,7 +67,7 @@ Rusterino stores access and refresh tokens separately using Windows DPAPI for th
 
 | Service | Setup |
 | --- | --- |
-| Twitch | Guest viewing works immediately. For sign-in use a public OAuth client with `TWITCH_CLIENT_ID`. Older registrations can use device activation with `"TWITCH_DEVICE_FLOW": "1"` in API settings. |
+| Twitch | Guest viewing works immediately. Official Windows releases from v0.2.19 include the public client ID. Choose **Sign in → Sign in to Twitch**, authorize Rusterino in your browser and return to the app. Leave `TWITCH_CLIENT_ID` blank unless you want your own registration. Older registrations can use device activation with `"TWITCH_DEVICE_FLOW": "1"` in API settings. |
 | Kick | Guest viewing polls recent messages every three seconds and can miss messages. Local sign-in uses `KICK_CLIENT_ID` and `KICK_CLIENT_SECRET`. |
 | YouTube | Guest viewing requires `YOUTUBE_API_KEY`. For sign-in use a Desktop OAuth client with `YOUTUBE_CLIENT_ID`. If your client requires a secret, set `YOUTUBE_CLIENT_SECRET` locally. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes project quota. |
 
