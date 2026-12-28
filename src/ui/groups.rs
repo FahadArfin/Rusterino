@@ -1,0 +1,335 @@
+use super::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(site: Site, name: &str) -> (Room, SyncSender<Event>) {
+        let (cmd, _) = sync_channel(1);
+        let (tx, rx) = sync_channel(400);
+        (Room::with_channels(site, name.into(), cmd, rx), tx)
+    }
+
+    #[test]
+    fn grouping_preserves_sources_and_drafts() {
+        let (mut r, _) = fixture(Site::Twitch, "xqc");
+        assert!(r.matches_handle(Site::Kick, "xQc"));
+        assert!(!r.matches_handle(Site::YouTube, "xqc"));
+        assert!(!r.matches_handle(Site::Kick, "other"));
+        r.draft = "primary".into();
+        r.linked.push(fixture(Site::Kick, "xqc").0);
+        r.linked.push(fixture(Site::YouTube, "AbCdef12345").0);
+        r.choose(Site::YouTube);
+        assert!(r.draft.is_empty());
+        assert_eq!(r.title(), "xqc");
+        assert_eq!(r.name, "AbCdef12345");
+        r.choose(Site::Twitch);
+        assert_eq!(r.draft, "primary");
+        assert_eq!(r.sources().count(), 3);
+        assert!(!r.matches_handle(Site::Kick, "xqc"));
+    }
+
+    #[test]
+    fn combined_gate_selection_and_moderation() {
+        let (mut r, twitch) = fixture(Site::Twitch, "demo");
+        let (k, kick) = fixture(Site::Kick, "demo");
+        r.linked.push(k);
+        let mut logins = SITES.map(|_| Login {
+            token: "fixture".into(),
+            expires: u64::MAX,
+            ..Default::default()
+        });
+        r.restore_mix = true;
+        logins[2].expires = 0;
+        twitch.send(Event::Chat(Line::note("a"))).unwrap();
+        kick.send(Event::Chat(Line {
+            text: "b".into(),
+            id: "1".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        r.poll(true, true, &logins);
+        assert_eq!(r.visible_len(), 1);
+        logins[2].expires = u64::MAX;
+        twitch.send(Event::Chat(Line::note("c"))).unwrap();
+        r.poll(true, true, &logins);
+        let rows = r.visible();
+        assert_eq!(rows[1].origin, Some(Site::Kick));
+        assert_eq!(
+            Range(Point(rows[0].seq, 1), Point(rows[2].seq, 1)).text(rows),
+            "a\r\nb\r\nc"
+        );
+        kick.send(Event::Remove("1".into())).unwrap();
+        r.poll(true, true, &logins);
+        assert_eq!(r.visible_len(), 2);
+        for _ in 0..350 {
+            kick.send(Event::Chat(Line::note("d"))).unwrap();
+        }
+        for _ in 0..3 {
+            r.poll(true, true, &logins);
+        }
+        assert_eq!(r.visible().len(), 350);
+        logins[1].token.clear();
+        r.poll(true, true, &logins);
+        assert!(!r.combined);
+        assert_eq!(r.visible_len(), 2);
+    }
+
+    #[test]
+    fn only_selected_tab_responds_to_hover() {
+        let rooms = [
+            fixture(Site::Kick, "first").0,
+            fixture(Site::Twitch, "demo").0,
+        ];
+        assert!(!tabs::hover(722, &rooms, 1, 45, 60));
+        assert!(tabs::hover(722, &rooms, 1, 151, 60));
+        assert!(!tabs::hover(722, &rooms, 1, 151, 79));
+        assert!(!tabs::hover(722, &rooms, 1, 151, 43));
+    }
+}
+
+fn signed_in(logins: &[Login; 3]) -> bool {
+    let now = auth::now();
+    logins
+        .iter()
+        .all(|l| !l.token.is_empty() && l.expires > now)
+}
+
+impl Room {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &Room> {
+        std::iter::once(self).chain(&self.linked)
+    }
+    pub(super) fn source(&self, site: Site) -> Option<&Room> {
+        self.sources().find(|s| s.site == site)
+    }
+    pub(super) fn title(&self) -> &str {
+        &self.sources().min_by_key(|s| s.site as usize).unwrap().name
+    }
+    pub(super) fn matches_handle(&self, site: Site, name: &str) -> bool {
+        site != Site::YouTube
+            && self.source(site).is_none()
+            && self
+                .sources()
+                .any(|s| s.site != Site::YouTube && s.name.eq_ignore_ascii_case(name))
+    }
+    // Keep the composing source at the root. Each worker owns its own draft,
+    // emote catalog and history, even when chat is displayed together.
+    pub(super) fn choose(&mut self, site: Site) {
+        self.combined = false;
+        self.restore_mix = false;
+        if let Some(i) = self.linked.iter().position(|s| s.site == site) {
+            let mut links = std::mem::take(&mut self.linked);
+            std::mem::swap(self, &mut links[i]);
+            self.linked = links;
+        }
+        self.offset = 0;
+    }
+    pub(super) fn reconnect(&mut self, login: Login) {
+        let mut next = Room::new(self.site, self.name.clone(), login);
+        next.draft = std::mem::take(&mut self.draft);
+        next.linked = std::mem::take(&mut self.linked);
+        next.combined = self.combined;
+        next.restore_mix = self.restore_mix;
+        if self.site == Site::Twitch {
+            next.lines = std::mem::take(&mut self.lines);
+            next.offset = self.offset;
+        }
+        *self = next;
+    }
+    pub(super) fn visible_len(&self) -> usize {
+        if self.combined {
+            self.sources()
+                .map(|s| s.lines.len())
+                .sum::<usize>()
+                .min(350)
+        } else {
+            self.lines.len()
+        }
+    }
+    pub(super) fn timeline<'a>(
+        lines: &'a VecDeque<Line>,
+        linked: &'a [Room],
+        combined: bool,
+    ) -> Vec<&'a Line> {
+        let mut rows: Vec<_> = lines.iter().collect();
+        if combined {
+            for s in linked {
+                rows.extend(&s.lines)
+            }
+            rows.sort_unstable_by_key(|l| l.seq);
+            rows.drain(..rows.len().saturating_sub(350));
+        }
+        rows
+    }
+    pub(super) fn visible(&self) -> Vec<&Line> {
+        Self::timeline(&self.lines, &self.linked, self.combined)
+    }
+    pub(super) fn poll(&mut self, active: bool, testing: bool, logins: &[Login; 3]) -> bool {
+        let mut dirty = false;
+        if self.restore_mix && signed_in(logins) && !self.linked.is_empty() {
+            self.restore_mix = false;
+            self.combined = true;
+            self.offset = 0;
+            dirty = true;
+        }
+        if self.combined && !signed_in(logins) {
+            self.combined = false;
+            self.offset = 0;
+            dirty = true;
+        }
+        dirty |= self.tick(active);
+        if !testing {
+            dirty |= self.metrics.tick(
+                self.site,
+                &self.name,
+                &logins[self.site as usize],
+                &self.lines,
+            );
+        }
+        for s in &mut self.linked {
+            dirty |= s.tick(false);
+            if self.combined {
+                if self.offset > 0 {
+                    self.offset += s.arrivals
+                } else if active {
+                    self.glide.pending += s.arrivals
+                }
+            }
+            if !testing {
+                dirty |= s
+                    .metrics
+                    .tick(s.site, &s.name, &logins[s.site as usize], &s.lines);
+            }
+        }
+        self.offset = self.offset.min(self.visible_len().saturating_sub(1));
+        dirty
+    }
+}
+
+impl App {
+    pub(super) unsafe fn stash(&mut self) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.draft = read(self.input)
+        }
+        self.active = usize::MAX;
+    }
+    pub(super) unsafe fn show_source(&mut self, i: usize, site: Site) {
+        self.stash();
+        self.rooms[i].choose(site);
+        self.select(i);
+    }
+    pub(super) unsafe fn open_source(&mut self, site: Site, name: String) {
+        let target = self.link_to.filter(|&i| i < self.rooms.len());
+        if let Some(i) = target
+            && self.rooms[i].source(site).is_some()
+        {
+            self.say("This tab already has that platform");
+            return;
+        }
+        let existing = self
+            .rooms
+            .iter()
+            .position(|r| r.source(site).is_some_and(|s| s.name == name));
+        if let Some(j) = existing {
+            if let Some(i) = target {
+                if !self.rooms[j].linked.is_empty() {
+                    self.say("Already linked to another streamer");
+                    return;
+                }
+                self.stash();
+                let source = self.rooms.remove(j);
+                let i = i - usize::from(j < i);
+                self.rooms[i].linked.push(source);
+                self.select(i);
+            } else {
+                self.show_source(j, site)
+            }
+            return;
+        }
+        if self.rooms.iter().map(|r| 1 + r.linked.len()).sum::<usize>() >= 8 {
+            self.say("Close a chat first • 8 channels maximum");
+            return;
+        }
+        let source = Room::new(site, name.clone(), self.logins[site as usize].clone());
+        if let Some(i) = target.or_else(|| {
+            self.rooms
+                .iter()
+                .position(|r| r.matches_handle(site, &name))
+        }) {
+            self.rooms[i].linked.push(source);
+            if target.is_some() {
+                self.select(i)
+            } else {
+                self.show_source(i, site)
+            }
+        } else {
+            self.rooms.push(source);
+            self.select(self.rooms.len() - 1)
+        }
+    }
+    pub(super) unsafe fn tab_menu(&mut self, i: usize, x: i32, y: i32) {
+        let r = &self.rooms[i];
+        let mut items = Vec::new();
+        for site in SITES {
+            items.push(if let Some(s) = r.source(site) {
+                format!(
+                    "{}Show {site:?} • {}",
+                    if site == r.site && !r.combined {
+                        "✓ "
+                    } else {
+                        ""
+                    },
+                    s.name
+                )
+            } else {
+                format!("Link {site:?} chat…")
+            });
+        }
+        let grouped = !r.linked.is_empty();
+        if grouped {
+            items.push(if signed_in(&self.logins) {
+                format!(
+                    "{}Combine chats • Send to {:?}",
+                    if r.combined { "✓ " } else { "" },
+                    r.site
+                )
+            } else {
+                "Combine chats • Sign in to all three platforms".into()
+            });
+            items.push(format!("Close {:?} chat only", r.site));
+        }
+        items.push(format!("Close tab • {}", r.title()));
+        let n = self.menu(&items, x, y);
+        match n {
+            0 => (),
+            1..=3 => {
+                let site = SITES[n - 1];
+                if r.source(site).is_some() {
+                    self.show_source(i, site)
+                } else {
+                    self.select(i);
+                    self.start_join();
+                    self.link_to = Some(i);
+                    self.provider = n - 1;
+                    self.say("Enter the channel or live URL to link to this tab");
+                }
+            }
+            4 if grouped => {
+                if !signed_in(&self.logins) {
+                    self.accounts();
+                    return;
+                }
+                self.rooms[i].combined = true;
+                self.rooms[i].offset = 0;
+                self.select(i);
+            }
+            5 if grouped => {
+                let site = r.site;
+                let next = r.linked[0].site;
+                self.show_source(i, next);
+                self.rooms[i].linked.retain(|s| s.site != site);
+            }
+            _ => self.close(i),
+        }
+    }
+}

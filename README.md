@@ -12,7 +12,9 @@ Save `Rusterino.exe` in a writable folder and open it. The binary is unsigned. C
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text and emote size. **Ctrl+0** resets zoom.
 - Scroll up or use **Page Up** to pause. **End** returns to live chat.
 - Open **Sign in** in the title bar to connect an account. Press **Enter** in the message field to send.
-- The eye shows the stream's viewer count when available, refreshed about once a minute. The people icon counts distinct accounts Rusterino has seen chatting in the last five minutes. That count starts fresh when you connect and may miss messages between polls. Click the signal icon for channel status.
+- Hover over the selected tab to see compact counts for the selected platform. The red eye shows viewers when available. The people icon counts distinct accounts seen chatting in the last five minutes, starting when you connect. A red dot means at least one linked stream reported a live viewer count. Counts refresh about once a minute and can be unavailable. Click the signal icon for channel status.
+- Opening matching Twitch and Kick handles groups them in one tab. Right-click the tab to switch platforms or link another channel, including a YouTube live URL. Check that matching handles belong to the same streamer. You can close a single source from the menu.
+- Sign in to all three platforms to use **Combine chats**. Each message has a platform icon. Enter sends only to the platform shown on the tab. Choose **Show** for another platform and combine again to change the destination. Drafts stay separate.
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
 
@@ -72,7 +74,7 @@ Signing in or reconnecting restarts the relevant feeds and can clear chat histor
 
 The picker fetches images on demand for visible emotes. Small GIF and animated WebP emotes share a 4 MB budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
 
-The app limits history to 350 messages per tab, eight tabs, 192 cached images and bounded worker queues. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
+The app limits history to 350 messages per source, eight sources, 192 cached images and bounded worker queues. Combined chat shows the latest 350 messages. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
 
 ## Build
 

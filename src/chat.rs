@@ -86,6 +86,7 @@ pub struct Login {
 }
 #[derive(Default)]
 pub struct Line {
+    pub origin: Option<Site>,
     pub moderator: bool,
     pub subscriber: bool,
     // Only newly received viewer messages participate in live suggestions.

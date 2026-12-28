@@ -20,11 +20,14 @@ impl Range {
     pub fn contains(&self, p: Point) -> bool {
         (self.0.min(self.1)..=self.0.max(self.1)).contains(&p)
     }
-    pub fn text(&self, lines: &VecDeque<Line>) -> String {
+    pub fn text<'a>(&self, lines: impl IntoIterator<Item = &'a Line>) -> String {
         let start = self.0.min(self.1);
         let end = self.0.max(self.1);
         let mut parts = vec![];
-        for line in lines.iter().filter(|l| (start.0..=end.0).contains(&l.seq)) {
+        for line in lines
+            .into_iter()
+            .filter(|l| (start.0..=end.0).contains(&l.seq))
+        {
             let mut part = String::new();
             if !line.name.is_empty() && self.contains(Point(line.seq, 0)) {
                 part.push_str(&line.name);

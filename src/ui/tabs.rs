@@ -16,13 +16,10 @@ const BUTTON: i32 = 36;
 const GAP: i32 = 9;
 const LEFT: i32 = 14;
 const RIGHT: i32 = 10;
-const ACTIVE_MIN: i32 = 206;
+const ACTIVE_MIN: i32 = 88;
 const OTHER_MIN: i32 = 88;
-const PEACH: u32 = 0xffba95;
-const INK: u32 = 0xffefe6;
 
-// Compute the same strip for both drawing and pointer input. Reserve space
-// for unread counts even at zero so a live feed cannot move click targets.
+// Hover details have no effect on the layout or click targets.
 fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, i32, i32)) {
     let mut x = LEFT;
     if names.is_empty() {
@@ -40,15 +37,9 @@ fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, 
     let count = capacity(budget).min(names.len());
     let start = active.saturating_sub(count / 2).min(names.len() - count);
     let visible = &names[start..start + count];
-    // Spend the remaining pixels on longer labels, without ever taking
-    // space away from the active room's stream metrics.
     let mut extra = (budget - ACTIVE_MIN - (count as i32 - 1) * (OTHER_MIN + GAP)).max(0);
     let preferred = |i: usize, len: usize| {
-        let base = if i == active {
-            282 - ACTIVE_MIN
-        } else {
-            132 - OTHER_MIN
-        };
+        let base = if i == active { 16 } else { 8 };
         base + 9 * len.saturating_sub(3).min(12) as i32
     };
     let mut wanted: i32 = visible
@@ -83,7 +74,7 @@ fn strip(w: i32, rooms: &[Room], active: usize, place: impl FnMut(Action, i32, i
     // The desktop limits open channels to eight. Keep the hot path on stack.
     let mut lengths = [0; 8];
     for (len, room) in lengths.iter_mut().zip(rooms) {
-        *len = room.name.chars().count();
+        *len = room.title().chars().count();
     }
     layout(w, &lengths[..rooms.len().min(lengths.len())], active, place)
 }
@@ -98,129 +89,82 @@ pub(super) fn hit(w: i32, rooms: &[Room], active: usize, x: i32) -> Action {
     hit
 }
 
-unsafe fn selected(dc: HDC, x: i32, width: i32, r: &Room, small: HFONT, detail: HFONT) {
-    round(dc, x, TOP, width, HEIGHT, 10, 0x411e11, 0xff843a);
-    let compact = width < 271;
-    let icon_x = if compact { 17 } else { 25 };
-    let text_x = if compact { 32 } else { 46 };
-    let divider = x + width - if compact { 136 } else { 183 };
-    glyph::platform_tinted(
-        dc,
-        x + icon_x,
-        CY,
-        if compact { 9 } else { 11 },
-        r.site,
-        PEACH,
-    );
-    SelectObject(dc, small);
+pub(super) fn hover(w: i32, rooms: &[Room], active: usize, x: i32, y: i32) -> bool {
+    (TOP..TOP + HEIGHT).contains(&y) && hit(w, rooms, active, x) == Action::Select(active)
+}
+
+unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool) {
+    if active {
+        rect(dc, x, TOP, width, HEIGHT, 0x48484b);
+        rect(dc, x, TOP, width, 3, 0x29c9f2);
+    } else {
+        round(dc, x, TOP, width, HEIGHT, 10, 0x19191b, 0x39393c);
+    }
+    glyph::platform(dc, x + 18, CY + 1, 9, r.site);
     label(
         dc,
-        x + text_x,
-        TOP,
-        divider - x - text_x - 4,
+        x + 33,
+        TOP + 1,
+        width - 45,
         HEIGHT,
-        &r.name,
-        PEACH,
+        r.title(),
+        WHITE,
         false,
     );
-    rect(dc, divider, CY - 8, 1, 16, 0x734731);
-    SelectObject(dc, detail);
+    if r.sources().any(|s| s.metrics.viewers.is_some()) {
+        round(dc, x + width - 11, TOP + 5, 7, 7, 4, 0xff363d, 0xff363d);
+    }
+}
+
+pub(super) unsafe fn details(dc: HDC, w: i32, rooms: &[Room], active: usize) {
+    let Some(r) = rooms.get(active) else { return };
+    let mut left = 0;
+    strip(w, rooms, active, |a, x, _| {
+        if a == Action::Select(active) {
+            left = x
+        }
+    });
+    let detail = font(15, false);
+    let old = SelectObject(dc, detail);
     let view = r
         .metrics
         .viewers
         .map(crate::metrics::compact)
         .unwrap_or_else(|| "—".into());
     let chat = if r.metrics.chatters_capped {
-        if r.metrics.chatters >= 1_000 {
-            format!("{}k+", r.metrics.chatters / 1_000)
-        } else {
-            format!("{}+", r.metrics.chatters)
-        }
+        format!("{}k+", r.metrics.chatters / 1000)
     } else {
         crate::metrics::compact(r.metrics.chatters as u64)
     };
-    let group = if compact { 66 } else { 83 };
-    let eye = divider + if compact { 14 } else { 26 };
-    let rad = if compact { 8 } else { 10 };
-    glyph::eye(dc, eye, CY, rad, 0xff5252);
-    glyph::people(dc, eye + group, CY, rad, INK);
-    let gap = if compact { 11 } else { 16 };
-    label(
-        dc,
-        eye + gap,
-        TOP,
-        group - gap - rad - 2,
-        HEIGHT,
-        &view,
-        INK,
-        false,
-    );
-    let chat_x = eye + group + gap;
-    label(
-        dc,
-        chat_x,
-        TOP,
-        x + width - chat_x - 4,
-        HEIGHT,
-        &chat,
-        INK,
-        false,
-    );
-}
-
-unsafe fn inactive(dc: HDC, x: i32, width: i32, r: &Room, small: HFONT, detail: HFONT) {
-    round(dc, x, TOP, width, HEIGHT, 10, 0x19191b, 0x39393c);
-    let compact = width < 131;
-    let (cx, text_x) = if compact { (16, 31) } else { (24, 46) };
-    glyph::platform(dc, x + cx, CY, if compact { 9 } else { 11 }, r.site);
-    let mut right = x + width - 9;
-    if r.unread > 0 {
-        if compact {
-            // A dot leaves more of the channel name readable in narrow windows.
-            round(dc, right - 5, CY - 3, 6, 6, 3, 0xe3dfda, 0xe3dfda);
-            right -= 9;
-        } else {
-            let unread = if r.unread > 999 {
-                "999+".into()
-            } else {
-                r.unread.to_string()
-            };
-            SelectObject(dc, detail);
-            let count_w = if r.unread > 999 { 42 } else { 34 };
-            label(
-                dc,
-                right - count_w - 2,
-                TOP,
-                count_w,
-                HEIGHT,
-                &unread,
-                0xb9b6b5,
-                true,
-            );
-            right -= count_w + 6;
-        }
-    }
-    SelectObject(dc, small);
-    label(
-        dc,
-        x + text_x,
-        TOP,
-        right - x - text_x,
-        HEIGHT,
-        &r.name,
-        0xf7f6f5,
-        false,
-    );
+    let measure = |s: &str| {
+        let mut size = SIZE::default();
+        GetTextExtentPoint32W(
+            dc,
+            wide(s).as_ptr(),
+            s.encode_utf16().count() as i32,
+            &mut size,
+        );
+        size.cx
+    };
+    let (v, c) = (measure(&view), measure(&chat));
+    let width = 67 + v + c;
+    let x = left.min(w - width - 6);
+    let y = TOP + HEIGHT + 3;
+    round(dc, x, y, width, 29, 8, 0x212125, 0x45454a);
+    glyph::eye(dc, x + 17, y + 14, 8, 0xff5252);
+    label(dc, x + 29, y, v + 2, 29, &view, WHITE, false);
+    glyph::people(dc, x + 47 + v, y + 14, 8, WHITE);
+    label(dc, x + 59 + v, y, c + 2, 29, &chat, WHITE, false);
+    SelectObject(dc, old);
+    DeleteObject(detail);
 }
 
 pub(super) unsafe fn paint(dc: HDC, w: i32, rooms: &[Room], active: usize, small: HFONT) {
-    let detail = font(16, false);
     let old = SelectObject(dc, small);
     strip(w, rooms, active, |action, x, width| {
         let cx = x + width / 2;
         match action {
-            Action::Select(i) if i == active => selected(dc, x, width, &rooms[i], small, detail),
-            Action::Select(i) => inactive(dc, x, width, &rooms[i], small, detail),
+            Action::Select(i) => tab(dc, x, width, &rooms[i], i == active),
             Action::Add | Action::More => {
                 round(dc, x, TOP, width, HEIGHT, 10, 0x111113, 0x343437);
                 if action == Action::Add {
@@ -244,7 +188,6 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, rooms: &[Room], active: usize, small
         }
     });
     SelectObject(dc, old);
-    DeleteObject(detail);
 }
 
 #[cfg(test)]
@@ -257,10 +200,10 @@ mod tests {
         assert_eq!(
             strip,
             [
-                (Action::Select(0), 14, 132),
-                (Action::Select(1), 155, 168),
-                (Action::Select(2), 332, 282),
-                (Action::Add, 623, 36),
+                (Action::Select(0), 14, 96),
+                (Action::Select(1), 119, 132),
+                (Action::Select(2), 260, 104),
+                (Action::Add, 373, 36),
                 (Action::Status, 676, 36),
             ]
         );

@@ -219,7 +219,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
     Err("Login timed out")
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

@@ -4,6 +4,7 @@ mod chrome;
 mod completion;
 mod glyph;
 mod grid;
+mod groups;
 mod picker;
 mod picker_test;
 mod tabs;
@@ -263,13 +264,15 @@ struct Room {
     catalog: crate::catalog::Catalog,
     metrics: crate::metrics::Metrics,
     dismissed: Option<String>,
-    sequence: u64,
+    arrivals: usize,
+    linked: Vec<Room>,
+    combined: bool,
+    restore_mix: bool,
     glide: Glide,
     site: Site,
     name: String,
     lines: VecDeque<Line>,
     offset: usize,
-    unread: usize,
     status: String,
     icons: HashMap<String, String>,
     cmd: SyncSender<String>,
@@ -277,6 +280,15 @@ struct Room {
     draft: String,
 }
 impl Room {
+    fn placeholder(&self) {
+        PLACEHOLDER.with_borrow_mut(|s| {
+            *s = if self.combined {
+                format!("Combined • Send to {:?} #{}", self.site, self.name)
+            } else {
+                format!("Message #{}", self.name)
+            }
+        });
+    }
     fn new(site: Site, name: String, login: Login) -> Self {
         let (tx, events) = sync_channel(300);
         let (cmd, rx) = sync_channel(4);
@@ -298,7 +310,10 @@ impl Room {
     ) -> Self {
         Self {
             glide: Glide::default(),
-            sequence: 0,
+            arrivals: 0,
+            linked: vec![],
+            combined: false,
+            restore_mix: false,
             catalog: Default::default(),
             metrics: Default::default(),
             dismissed: None,
@@ -306,7 +321,6 @@ impl Room {
             name,
             lines: Default::default(),
             offset: 0,
-            unread: 0,
             status: "Connecting…".into(),
             icons: Default::default(),
             cmd,
@@ -323,6 +337,7 @@ impl Room {
         crate::trend::winner(&self.lines, &self.icons, self.site, now)
     }
     fn tick(&mut self, active: bool) -> bool {
+        self.arrivals = 0;
         let mut dirty = false;
         for e in self.events.try_iter().take(150) {
             dirty = true;
@@ -331,8 +346,11 @@ impl Room {
                     if !l.icons.is_empty() {
                         self.catalog.observe(&l.icons, self.site);
                     }
-                    self.sequence += 1;
-                    l.seq = self.sequence;
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static NEXT: AtomicU64 = AtomicU64::new(1);
+                    l.seq = NEXT.fetch_add(1, Ordering::Relaxed);
+                    l.origin = Some(self.site);
+                    self.arrivals += 1;
                     if active && self.offset == 0 {
                         self.glide.pending += 1
                     }
@@ -342,9 +360,6 @@ impl Room {
                     }
                     if self.offset > 0 {
                         self.offset += 1
-                    }
-                    if !active {
-                        self.unread += 1
                     }
                 }
                 Event::Status(t) => self.status = t,
@@ -360,7 +375,7 @@ impl Room {
                     .retain(|l| !name.is_empty() && !l.name.eq_ignore_ascii_case(&name)),
             }
         }
-        self.offset = self.offset.min(self.lines.len().saturating_sub(1));
+
         dirty
     }
 }
@@ -405,6 +420,8 @@ struct App {
     completion: completion::Completion,
     library: crate::library::Library,
     joining: bool,
+    link_to: Option<usize>,
+    tab_hover: bool,
     body_font: HFONT,
     title_font: HFONT,
     testing: bool,
@@ -437,6 +454,7 @@ impl App {
     }
     unsafe fn select(&mut self, i: usize) {
         self.completion = Default::default();
+        self.link_to = None;
         self.joining = false;
         ShowWindow(self.channel, SW_HIDE);
         self.picker.dirty = true;
@@ -452,9 +470,9 @@ impl App {
         if let Some(r) = self.rooms.get_mut(i) {
             r.glide = Glide::default();
             self.provider = r.site as usize;
-            r.unread = 0;
+
             set(self.input, &r.draft);
-            PLACEHOLDER.with_borrow_mut(|s| *s = format!("Message #{}", r.name));
+            r.placeholder();
             InvalidateRect(self.input, null(), 1);
             set(self.channel, &r.name);
             if self.picker.open {
@@ -480,21 +498,7 @@ impl App {
             });
             return;
         };
-        if let Some(i) = self
-            .rooms
-            .iter()
-            .position(|r| r.site == site && r.name == name)
-        {
-            self.select(i);
-            return;
-        }
-        if self.rooms.len() >= 8 {
-            self.say("Close a tab first • 8 channels maximum");
-            return;
-        }
-        self.rooms
-            .push(Room::new(site, name, self.logins[self.provider].clone()));
-        self.select(self.rooms.len() - 1)
+        self.open_source(site, name)
     }
     unsafe fn close(&mut self, i: usize) {
         if i >= self.rooms.len() {
@@ -590,7 +594,7 @@ impl App {
         }
         if n == 5 {
             if let Some(r) = self.rooms.get_mut(self.active) {
-                *r = Room::new(r.site, r.name.clone(), self.logins[r.site as usize].clone());
+                r.reconnect(self.logins[r.site as usize].clone());
             }
             self.notice.clear();
             self.update();
@@ -630,15 +634,13 @@ impl App {
     fn reconnect(&mut self, i: usize, login: Login) {
         self.logins[i] = login;
         for r in &mut self.rooms {
+            if self.logins[i].token.is_empty() {
+                r.restore_mix = false;
+            }
             if r.site == SITES[i] {
-                let mut next = Room::new(r.site, r.name.clone(), self.logins[i].clone());
-                next.draft = std::mem::take(&mut r.draft);
-                if r.site == Site::Twitch {
-                    next.lines = std::mem::take(&mut r.lines);
-                    next.sequence = r.sequence;
-                    next.offset = r.offset;
-                }
-                *r = next;
+                r.reconnect(self.logins[i].clone())
+            } else if let Some(s) = r.linked.iter_mut().find(|s| s.site == SITES[i]) {
+                s.reconnect(self.logins[i].clone())
             }
         }
     }
@@ -659,11 +661,17 @@ impl App {
     fn workspace(&self) -> Vec<String> {
         let mut list = vec![format!("zoom={}", self.size)];
         for r in &self.rooms {
-            list.push(format!(
-                "{}:{}",
-                format!("{:?}", r.site).to_lowercase(),
-                r.name
-            ))
+            for (j, s) in r.sources().enumerate() {
+                let prefix = if j == 0 { "" } else { "link-" };
+                list.push(format!(
+                    "{prefix}{}:{}",
+                    format!("{:?}", s.site).to_lowercase(),
+                    s.name
+                ));
+            }
+            if r.combined || r.restore_mix {
+                list.push("combine".into())
+            }
         }
         list.push(format!("active={}", self.active));
         list
@@ -681,11 +689,10 @@ impl App {
             return;
         }
         if !read(self.input).is_empty()
-            || self
-                .rooms
-                .iter()
-                .enumerate()
-                .any(|(i, r)| i != self.active && !r.draft.is_empty())
+            || self.rooms.iter().enumerate().any(|(i, r)| {
+                (i != self.active && !r.draft.is_empty())
+                    || r.linked.iter().any(|s| !s.draft.is_empty())
+            })
         {
             self.say("Send or clear your drafts before updating");
             return;
@@ -775,11 +782,10 @@ impl App {
                     let result = result.and_then(|bytes| {
                         if self.pending
                             || !read(self.input).is_empty()
-                            || self
-                                .rooms
-                                .iter()
-                                .enumerate()
-                                .any(|(i, r)| i != self.active && !r.draft.is_empty())
+                            || self.rooms.iter().enumerate().any(|(i, r)| {
+                                (i != self.active && !r.draft.is_empty())
+                                    || r.linked.iter().any(|s| !s.draft.is_empty())
+                            })
                         {
                             return Err("Finish sign-in or clear drafts and retry");
                         }
@@ -831,13 +837,23 @@ impl App {
             dirty = true
         }
         for (i, r) in self.rooms.iter_mut().enumerate() {
-            dirty |= r.tick(self.active == i);
-            if !self.testing {
-                dirty |= r
-                    .metrics
-                    .tick(r.site, &r.name, &self.logins[r.site as usize], &r.lines);
+            let combined = r.combined;
+            dirty |= r.poll(self.active == i, self.testing, &self.logins);
+            if self.active == i && combined != r.combined {
+                r.placeholder();
+                self.selection = Selection::default();
+                InvalidateRect(self.input, null(), 1);
             }
         }
+        let mut cursor = POINT::default();
+        let hover = !self.joining
+            && !self.testing
+            && GetCursorPos(&mut cursor) != 0
+            && WindowFromPoint(cursor) == self.hw
+            && ScreenToClient(self.hw, &mut cursor) != 0
+            && tabs::hover(self.width(), &self.rooms, self.active, cursor.x, cursor.y);
+        dirty |= self.tab_hover != hover;
+        self.tab_hover = hover;
         if self.picker.open {
             self.refresh_picker();
         }
@@ -912,7 +928,7 @@ impl App {
             if GetFocus() == self.hw && self.selection.range.is_some() {
                 status = "Ctrl+C  Copy    •    ↑ ↓  Recall    •    Esc  Clear".into()
             }
-            if r.lines.is_empty() {
+            if r.visible_len() == 0 {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
                 label(
                     dc,
@@ -931,7 +947,25 @@ impl App {
             let mut rows = Vec::new();
             let mut added = 0;
             let cap = (self.size + 15) * 4;
-            for l in r.lines.iter().rev().skip(r.offset) {
+            // Keep ordinary single-source frames allocation-free for the timeline.
+            let mixed = r
+                .combined
+                .then(|| Room::timeline(&r.lines, &r.linked, true));
+            let single = r
+                .lines
+                .iter()
+                .take(if r.combined { 0 } else { r.lines.len() });
+            for l in single
+                .chain(mixed.into_iter().flatten())
+                .rev()
+                .skip(r.offset)
+            {
+                let source = l.origin.unwrap_or(r.site);
+                let icons = if source == r.site {
+                    &r.icons
+                } else {
+                    &r.linked.iter().find(|s| s.site == source).unwrap().icons
+                };
                 let lineh = self.size + 9;
                 let mut spans = Vec::new();
                 let mut x = if l.moderator || l.subscriber {
@@ -939,6 +973,9 @@ impl App {
                 } else {
                     14
                 };
+                if r.combined {
+                    x += self.size + 5;
+                }
                 let mut row = 0;
                 let mut name = l.name.clone();
                 if !name.is_empty() {
@@ -948,7 +985,7 @@ impl App {
                     let url = if bold {
                         None
                     } else {
-                        l.icons.get(word).or_else(|| r.icons.get(word))
+                        l.icons.get(word).or_else(|| icons.get(word))
                     };
                     let img = url.and_then(|u| self.cache.get(u));
                     let mut extent = SIZE::default();
@@ -1013,23 +1050,21 @@ impl App {
                     rect(dc, 7, bottom, 3, height, ACCENT)
                 }
                 let badge = (self.size * 2 / 5).max(5);
+                let mut badge_x = 14 + self.size / 2;
+                if r.combined {
+                    glyph::platform(
+                        dc,
+                        badge_x,
+                        bottom + 3 + lineh / 2,
+                        badge,
+                        l.origin.unwrap_or(r.site),
+                    );
+                    badge_x += self.size + 5;
+                }
                 if l.moderator {
-                    glyph::sword(
-                        dc,
-                        14 + self.size / 2,
-                        bottom + 3 + lineh / 2,
-                        badge,
-                        0x64e680,
-                    )
+                    glyph::sword(dc, badge_x, bottom + 3 + lineh / 2, badge, 0x64e680)
                 } else if l.subscriber {
-                    glyph::star(
-                        dc,
-                        14 + self.size / 2,
-                        bottom + 3 + lineh / 2,
-                        badge,
-                        0xd09cff,
-                        true,
-                    )
+                    glyph::star(dc, badge_x, bottom + 3 + lineh / 2, badge, 0xd09cff, true)
                 }
                 for (index, (x, row, width, word, bold, url)) in spans.into_iter().enumerate() {
                     let y = bottom + 3 + row * lineh;
@@ -1149,6 +1184,9 @@ impl App {
         if self.picker.open {
             self.draw_picker(dc, w, h);
         }
+        if self.tab_hover && !self.joining {
+            tabs::details(dc, w, &self.rooms, self.active)
+        }
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, prev);
         DeleteObject(bmp);
@@ -1262,6 +1300,7 @@ impl App {
     }
     unsafe fn start_join(&mut self) {
         self.close_picker();
+        self.link_to = None;
         self.joining = true;
         set(self.channel, "");
         ShowWindow(self.channel, SW_SHOW);
@@ -1269,6 +1308,7 @@ impl App {
         self.update()
     }
     unsafe fn cancel_join(&mut self) {
+        self.link_to = None;
         self.joining = false;
         ShowWindow(self.channel, SW_HIDE);
         SetFocus(self.input);
@@ -1277,8 +1317,10 @@ impl App {
     unsafe fn secondary(&mut self, x: i32, y: i32, middle: bool) {
         if (32..94).contains(&y) && !self.joining {
             if let tabs::Action::Select(i) = tabs::hit(self.width(), &self.rooms, self.active, x) {
-                if middle || self.menu(&[format!("Close #{}", self.rooms[i].name)], x, y) == 1 {
+                if middle {
                     self.close(i)
+                } else {
+                    self.tab_menu(i, x, y)
                 }
             }
         } else if self.picker.open {
@@ -1295,7 +1337,7 @@ impl App {
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.glide = Glide::default();
             r.offset =
-                (r.offset as i32 + d).clamp(0, r.lines.len().saturating_sub(1) as i32) as usize;
+                (r.offset as i32 + d).clamp(0, r.visible_len().saturating_sub(1) as i32) as usize;
             self.update()
         }
     }
@@ -1311,7 +1353,7 @@ impl App {
         if let Some(range) = self.selection.range
             && let Some(room) = self.rooms.get(self.active)
         {
-            self.selection.text = range.text(&room.lines);
+            self.selection.text = range.text(room.visible());
             self.history.remember(&self.selection.text);
         }
         self.update();
@@ -1339,8 +1381,8 @@ impl App {
         let Some(r) = self.rooms.get(self.active) else {
             return;
         };
-        let body = Range::message(p.0).text(&r.lines);
-        let full = Range(Point(p.0, 0), Point(p.0, usize::MAX)).text(&r.lines);
+        let body = Range::message(p.0).text(r.visible());
+        let full = Range(Point(p.0, 0), Point(p.0, usize::MAX)).text(r.visible());
         let mut items = vec![
             "Copy message".into(),
             "Copy with username".into(),
@@ -1628,6 +1670,8 @@ pub unsafe fn run() {
         body_font,
         title_font,
         joining: false,
+        link_to: None,
+        tab_hover: false,
         library: if testing {
             Default::default()
         } else {
@@ -1653,12 +1697,26 @@ pub unsafe fn run() {
         } else {
             args
         };
+        let mut restored: Vec<(usize, Site)> = Vec::new();
         for t in list {
+            if t == "combine" {
+                if let Some(r) = a.rooms.get_mut(a.active) {
+                    r.restore_mix = true
+                }
+                continue;
+            }
             if let Some(n) = t.strip_prefix("active=") {
                 if let Ok(idx) = n.parse::<usize>()
-                    && idx < a.rooms.len()
+                    && let Some(&(i, site)) = restored.get(idx)
                 {
-                    a.select(idx)
+                    if a.rooms.get(i).is_none_or(|r| r.source(site).is_none()) {
+                        continue;
+                    }
+                    if a.rooms[i].site == site {
+                        a.select(i)
+                    } else {
+                        a.show_source(i, site)
+                    }
                 }
                 continue;
             }
@@ -1666,14 +1724,22 @@ pub unsafe fn run() {
                 a.zoom(n.parse().unwrap_or(16));
                 continue;
             }
+            let linked = t.starts_with("link-") && !a.rooms.is_empty();
+            let t = t.strip_prefix("link-").unwrap_or(&t);
             let (site, name) = t.split_once(':').unwrap_or(("twitch", &t));
             a.provider = match site {
                 "kick" => 1,
                 "youtube" => 2,
                 _ => 0,
             };
+            let site = SITES[a.provider];
+            a.link_to = linked.then_some(a.active);
             set(channel, name);
             a.join();
+            if !linked && !a.rooms.is_empty() {
+                restored.push((a.active, site))
+            }
+            a.link_to = None;
         }
     }
     if !testing {
@@ -1787,6 +1853,34 @@ pub unsafe fn run() {
                     assert!(!a.accept_preview());
                     picker_test::check(&mut a);
                     assert!(out.try_recv().is_err());
+                    a.select(0);
+                    let (cmd, other_out) = sync_channel(2);
+                    let (events, rx) = sync_channel(2);
+                    let mut kick = Room::with_channels(Site::Kick, "demo".into(), cmd, rx);
+                    events
+                        .send(Event::Chat(Line::note("second platform")))
+                        .unwrap();
+                    kick.tick(false);
+                    a.rooms[0].linked.push(kick);
+                    set(input, "twitch draft");
+                    a.show_source(0, Site::Kick);
+                    assert_eq!(read(input), "");
+                    set(input, "kick draft");
+                    a.show_source(0, Site::Twitch);
+                    assert_eq!(read(input), "twitch draft");
+                    a.rooms[0].combined = true;
+                    a.select(0);
+                    assert!(
+                        a.workspace()
+                            .windows(3)
+                            .any(|w| w == ["twitch:demo", "link-kick:demo", "combine"])
+                    );
+                    let dc = GetDC(hw);
+                    a.paint(dc, bounds.right, bounds.bottom);
+                    ReleaseDC(hw, dc);
+                    a.send();
+                    assert_eq!(out.try_recv().unwrap(), "twitch draft");
+                    assert!(other_out.try_recv().is_err());
                     DestroyWindow(hw);
                 } else {
                     a.tick()
