@@ -1013,7 +1013,9 @@ impl App {
                 SetFocus(self.hw);
                 self.selection.anchor = Some((point, x, y));
                 self.selection.range = Some(Range::message(point.0));
-                SetCapture(self.hw);
+                if !self.testing {
+                    SetCapture(self.hw);
+                }
             }
             self.update();
         } else if y < 54 {
@@ -1090,7 +1092,9 @@ impl App {
         }
         self.selection.drag(x, y);
         self.selection.anchor = None;
-        ReleaseCapture();
+        if GetCapture() == self.hw {
+            ReleaseCapture();
+        }
         if let Some(range) = self.selection.range
             && let Some(room) = self.rooms.get(self.active)
         {
@@ -1158,6 +1162,17 @@ impl App {
         SetFocus(self.hw);
         self.copy_chat()
     }
+    unsafe fn recall(&mut self, older: bool) -> bool {
+        let Some(text) = self.history.recall(older, read(self.input)) else {
+            return false;
+        };
+        SetFocus(self.input);
+        set(self.input, &text);
+        SendMessageW(self.input, 0xb1, text.encode_utf16().count(), -1);
+        self.notice.clear();
+        self.update();
+        true
+    }
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
@@ -1181,14 +1196,7 @@ impl App {
                 if (focus == self.input || focus == self.hw)
                     && GetKeyState(VK_SHIFT as i32) >= 0 =>
             {
-                let Some(text) = self.history.recall(k == 38, read(self.input)) else {
-                    return false;
-                };
-                SetFocus(self.input);
-                set(self.input, &text);
-                SendMessageW(self.input, 0xb1, text.encode_utf16().count(), -1);
-                self.notice.clear();
-                self.update();
+                return self.recall(k == 38);
             }
             (_, 13) if focus == self.hw => {
                 SetFocus(self.input);
@@ -1393,10 +1401,12 @@ pub unsafe fn run() {
             a.join();
         }
     }
-    ShowWindow(hw, SW_SHOW);
-    UpdateWindow(hw);
-    SetFocus(channel);
-    SendMessageW(channel, 0xb1, 0, -1);
+    if !testing {
+        ShowWindow(hw, SW_SHOW);
+        UpdateWindow(hw);
+        SetFocus(channel);
+        SendMessageW(channel, 0xb1, 0, -1);
+    }
     SetTimer(hw, 1, 80, None);
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1430,7 +1440,12 @@ pub unsafe fn run() {
                     a.rooms.push(demo);
                     a.select(0);
                     a.zoom(27);
-                    UpdateWindow(hw);
+                    // Updater probes run without showing a second window. Hidden
+                    // windows do not receive a paint event from UpdateWindow.
+                    let dc = GetDC(hw);
+                    assert!(!dc.is_null());
+                    a.paint(dc, bounds.right, bounds.bottom);
+                    ReleaseDC(hw, dc);
                     let at = |id, word| {
                         a.selection
                             .spans
@@ -1447,14 +1462,17 @@ pub unsafe fn run() {
                     a.click(last.left + 1, last.top + 5);
                     a.finish_selection(last.left + 1, last.top + 5);
                     assert_eq!(a.selection.text, "three 😄 four");
-                    assert_eq!(
-                        a.history.recall(true, "draft".into()).as_deref(),
-                        Some("three 😄 four")
-                    );
-                    assert_eq!(
-                        a.history.recall(false, "three 😄 four".into()).as_deref(),
-                        Some("draft")
-                    );
+                    set(input, "draft");
+                    for (older, expected) in [
+                        (true, "three 😄 four"),
+                        (true, "two viewer: three 😄"),
+                        (false, "three 😄 four"),
+                        (false, "draft"),
+                    ] {
+                        assert!(a.recall(older));
+                        assert_eq!(read(input), expected);
+                    }
+                    assert!(_out.try_recv().is_err());
                     DestroyWindow(hw);
                 } else {
                     a.tick()
