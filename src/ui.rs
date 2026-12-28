@@ -963,7 +963,7 @@ impl App {
                 )
             }
             let saved = SaveDC(dc);
-            let edge = h - if r.reply.is_some() { 112 } else { 74 };
+            let edge = h - 74;
             IntersectClipRect(dc, 0, 94, w, edge);
             let mut bottom = edge - 5;
             let mut rows = Vec::new();
@@ -1164,7 +1164,8 @@ impl App {
                 let over = self
                     .pointer
                     .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge));
-                if (personal || over)
+                let selected = r.reply.as_ref().is_some_and(|reply| reply.seq == l.seq);
+                if (selected || personal || over)
                     && !l.name.is_empty()
                     && !l.name.ends_with(" · local")
                     && self.selection.anchor.is_none()
@@ -1186,10 +1187,22 @@ impl App {
                             radius * 2,
                             radius * 2,
                             7,
-                            if hot { 0x325886 } else { 0x212d42 },
-                            if hot { 0x86c3ff } else { 0x3a506c },
+                            if selected {
+                                0x3576bd
+                            } else if hot {
+                                0x325886
+                            } else {
+                                0x212d42
+                            },
+                            if selected || hot { 0x86c3ff } else { 0x3a506c },
                         );
-                        glyph::reply(dc, b.x, cy, radius - 4, if hot { WHITE } else { 0xabceff });
+                        glyph::reply(
+                            dc,
+                            b.x,
+                            cy,
+                            radius - 4,
+                            if selected || hot { WHITE } else { 0xabceff },
+                        );
                         self.reply_buttons.push(b);
                     }
                 }
@@ -1229,15 +1242,8 @@ impl App {
         } else {
             &status
         };
-        let replying = self
-            .rooms
-            .get(self.active)
-            .is_some_and(|r| r.reply.is_some());
-        if !self.picker.open {
-            self.reply_bar(dc, w, h)
-        }
+
         if !notice.is_empty() && !self.picker.open {
-            let h = if replying { h - 37 } else { h };
             round(dc, 12, h - 109, w - 24, 30, 7, 0x232326, 0x47474b);
             label(dc, 22, h - 109, w - 44, 30, notice, 0xffc094, false);
         }
@@ -1258,6 +1264,22 @@ impl App {
             12,
             if self.picker.open { ACCENT } else { WHITE },
         );
+        // Dock the active arrow on the composer if its message scrolls away.
+        // This keeps it separate from buttons on unrelated messages.
+        if !self.picker.open
+            && let Some(reply) = self.rooms.get(self.active).and_then(|r| r.reply.as_ref())
+            && !self.reply_buttons.iter().any(|b| b.seq == reply.seq)
+        {
+            let b = replies::Button {
+                seq: reply.seq,
+                x: w - 78,
+                y: h - 67,
+                radius: 13,
+            };
+            round(dc, b.x - 13, b.y - 13, 26, 26, 7, 0x3576bd, 0x86c3ff);
+            glyph::reply(dc, b.x, b.y, 9, WHITE);
+            self.reply_buttons.push(b);
+        }
         if self.picker.open {
             self.draw_picker(dc, w, h);
         }
@@ -1316,6 +1338,15 @@ impl App {
             }
             return;
         }
+        if !self.picker.open
+            && self
+                .reply_buttons
+                .iter()
+                .any(|b| b.y == h - 67 && b.hit(x, y))
+        {
+            self.cancel_reply();
+            return;
+        }
         if y >= h - 74 {
             if x >= w - 69 {
                 if self.picker.open {
@@ -1335,19 +1366,7 @@ impl App {
             }
             return;
         }
-        let replying = self
-            .rooms
-            .get(self.active)
-            .is_some_and(|r| r.reply.is_some());
-        if replying && y >= h - 112 {
-            if x >= w - 50 {
-                self.cancel_reply();
-            } else {
-                SetFocus(self.input);
-            }
-            return;
-        }
-        let notice_top = h - if replying { 147 } else { 110 };
+        let notice_top = h - 110;
         if y >= notice_top
             && (!self.notice.is_empty()
                 || self.rooms.get(self.active).is_some_and(|r| r.offset > 0))

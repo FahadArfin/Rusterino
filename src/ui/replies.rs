@@ -30,7 +30,7 @@ pub(super) fn personal(line: &Line, login: &Login) -> bool {
 
 pub(super) struct Reply {
     pub name: String,
-    pub preview: String,
+    pub seq: u64,
     parent: Option<String>,
 }
 impl Reply {
@@ -47,12 +47,7 @@ impl Reply {
         let parent = (site != Site::YouTube && valid_parent(&l.id)).then(|| l.id.clone());
         Some(Self {
             name: name.into(),
-            preview: l
-                .text
-                .chars()
-                .take(100)
-                .collect::<String>()
-                .replace(['\r', '\n'], " "),
+            seq: l.seq,
             parent,
         })
     }
@@ -90,6 +85,10 @@ impl App {
         let Some(r) = self.rooms.get(self.active) else {
             return;
         };
+        if r.reply.as_ref().is_some_and(|reply| reply.seq == seq) {
+            self.cancel_reply();
+            return;
+        }
         let Some(l) = r.visible().into_iter().find(|l| l.seq == seq) else {
             return;
         };
@@ -126,36 +125,7 @@ impl App {
         }
         false
     }
-    pub(super) unsafe fn reply_bar(&self, dc: HDC, w: i32, h: i32) {
-        let Some(r) = self.rooms.get(self.active) else {
-            return;
-        };
-        let Some(reply) = &r.reply else { return };
-        let top = h - 109;
-        round(dc, 12, top, w - 24, 31, 8, 0x1b2232, 0x344462);
-        glyph::reply(dc, 30, top + 15, 8, 0x97c8ff);
-        let action = if reply.parent.is_some() {
-            "Reply to"
-        } else {
-            "Mention"
-        };
-        label(
-            dc,
-            47,
-            top,
-            w - 98,
-            31,
-            &format!(
-                "{:?}   {action} @{}   ·   {}",
-                r.site, reply.name, reply.preview
-            ),
-            0xc5dfff,
-            false,
-        );
-        glyph::close(dc, w - 30, top + 15, 7, 0xb6c8e1);
-    }
 }
-
 // Exercise actual hit testing, draft ownership, and routing without a network session.
 pub(super) unsafe fn check(
     a: &mut App,
@@ -207,6 +177,10 @@ pub(super) unsafe fn check(
     assert_eq!(read(a.input), "kick draft");
     assert_eq!(a.rooms[0].reply.as_ref().unwrap().name, "shivy");
     a.paint(dc, 640, 410);
+    assert_eq!(a.reply_buttons[0].y, y);
+    a.click(x, y);
+    assert!(a.rooms[0].reply.is_none());
+    a.click(x, y);
     assert!(a.key(27));
     assert!(a.rooms[0].reply.is_none());
     assert_eq!(read(a.input), "kick draft");
