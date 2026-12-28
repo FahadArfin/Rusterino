@@ -948,11 +948,7 @@ impl App {
         self.animating = false;
         self.selection.spans.clear();
         self.reply_buttons.clear();
-        let mut status = String::new();
         if let Some(r) = self.rooms.get_mut(self.active) {
-            if GetFocus() == self.hw && self.selection.range.is_some() {
-                status = "Ctrl+C  Copy    •    ↑ ↓  Recall    •    Esc  Clear".into()
-            }
             if r.visible_len() == 0 {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
                 label(
@@ -1257,12 +1253,7 @@ impl App {
             );
         }
         SelectObject(dc, self.small);
-        let notice = if !self.notice.is_empty() {
-            &self.notice
-        } else {
-            &status
-        };
-
+        let notice = &self.notice;
         if !notice.is_empty() && !self.picker.open {
             let h = if self
                 .rooms
