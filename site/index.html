@@ -157,15 +157,49 @@
             <div class="eyebrow">01 &nbsp; / &nbsp; MEMORY TEST</div>
             <h2>How much RAM does it use?</h2>
             <p>
-              We measured main-process memory once a second on Windows 11. The
-              four-tab test compares signed-in sessions with fresh guest windows
-              on the same live channels.
+              We sampled memory once a second on Windows 11. The latest test
+              measures two signed-in sessions with three live chats each.
+              Earlier tests below used different setups.
             </p>
             <a
               href="https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md"
               >Method and full results ↗</a
             >
           </div>
+          <article class="live-test">
+            <div class="eyebrow">SIGNED IN &nbsp; / &nbsp; 180 SECONDS</div>
+            <h3>Three live Twitch chats</h3>
+            <div class="live-values">
+              <div>
+                <strong>Rusterino 0.2.20</strong>
+                <div class="memory-value">20.7 <span>MiB</span></div>
+                <small>22.0 MiB peak · 3 tabs · 1 process</small>
+              </div>
+              <div>
+                <strong>Chatterino 2.5.6</strong>
+                <div class="memory-value">556.5 <span>MiB</span></div>
+                <small>583.2 MiB peak · 6 tabs · 2 processes</small>
+              </div>
+            </div>
+            <p>
+              Median <b>private working set</b> across each app's processes,
+              including Chatterino's crash handler. Both apps had the same three
+              live channels. Chatterino also had three offline tabs. Active
+              tabs, session ages and settings differed.
+            </p>
+            <details>
+              <summary>Why do the other tests show different numbers?</summary>
+              <p>
+                The earlier tests measured the main process's full working set,
+                including shared memory. Using that counter here, the medians
+                were <b>53.0 MiB</b> for Rusterino and <b>615.8 MiB</b> for
+                Chatterino. The workloads also changed.
+              </p>
+            </details>
+            <a href="benchmarks/live-sessions.csv" download
+              >Download three-live-chat samples ↓</a
+            >
+          </article>
           <div class="field-test">
             <h3>Four Twitch tabs</h3>
             <table>

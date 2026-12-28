@@ -506,3 +506,63 @@ footer .brand {
     font-size: 12px;
   }
 }
+
+.live-test {
+  grid-column: 1 / -1;
+  background: #222225;
+  border: 1px solid #414144;
+  border-radius: 20px;
+  padding: clamp(18px, 3vw, 36px);
+}
+.live-test h3 {
+  font-size: clamp(28px, 3vw, 40px);
+  margin: 12px 0 24px;
+}
+.live-values {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.live-values > div {
+  border-top: 2px solid #aaaab2;
+  padding: 20px 0 8px;
+}
+.live-values > div:first-child {
+  border-color: #ff8a40;
+}
+.live-values > div:first-child .memory-value {
+  color: #ff995b;
+}
+.memory-value {
+  font-weight: 700;
+  font-size: clamp(44px, 6vw, 78px);
+  letter-spacing: -0.07em;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.memory-value span {
+  font-size: 0.4em;
+  letter-spacing: -0.03em;
+}
+.live-test p {
+  font-size: 16px;
+  max-width: 850px;
+}
+.live-test details {
+  border-block: 1px solid #414144;
+  margin: 22px 0;
+}
+.live-test summary {
+  font-size: 17px;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.live-test a {
+  font-size: 14px;
+}
+@media (max-width: 560px) {
+  .live-values {
+    grid-template-columns: 1fr;
+  }
+}
