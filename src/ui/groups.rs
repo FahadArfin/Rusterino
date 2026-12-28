@@ -127,6 +127,7 @@ impl Room {
     pub(super) fn reconnect(&mut self, login: Login) {
         let mut next = Room::new(self.site, self.name.clone(), login);
         next.draft = std::mem::take(&mut self.draft);
+        next.reply = self.reply.take();
         next.linked = std::mem::take(&mut self.linked);
         next.combined = self.combined;
         next.restore_mix = self.restore_mix;

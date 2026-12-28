@@ -1,0 +1,278 @@
+use super::*;
+
+pub(super) fn mention(word: &str) -> Option<&str> {
+    let name = word
+        .trim_start_matches(['(', '[', '{', '"', '\'', '“'])
+        .strip_prefix('@')?
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·')))
+    .then_some(name)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+}
+
+pub(super) fn personal(line: &Line, login: &Login) -> bool {
+    if login.token.is_empty() || login.name.is_empty() || line.name.is_empty() {
+        return false;
+    }
+    same(&line.reply_login, &login.name)
+        || line
+            .text
+            .split_whitespace()
+            .filter_map(mention)
+            .any(|name| same(name, &login.name))
+}
+
+pub(super) struct Reply {
+    pub name: String,
+    pub preview: String,
+    parent: Option<String>,
+}
+impl Reply {
+    fn from_line(l: &Line, site: Site) -> Option<Self> {
+        let name = if l.sender_login.is_empty() {
+            &l.name
+        } else {
+            &l.sender_login
+        };
+        let name = name.trim_start_matches('@');
+        if name.is_empty() || name.chars().any(char::is_control) || l.name.ends_with(" · local") {
+            return None;
+        }
+        let parent = (site != Site::YouTube && valid_parent(&l.id)).then(|| l.id.clone());
+        Some(Self {
+            name: name.into(),
+            preview: l
+                .text
+                .chars()
+                .take(100)
+                .collect::<String>()
+                .replace(['\r', '\n'], " "),
+            parent,
+        })
+    }
+    pub(super) fn outgoing(&self, text: &str) -> Outgoing {
+        let text = if self.parent.is_none()
+            && !text
+                .split_whitespace()
+                .next()
+                .and_then(mention)
+                .is_some_and(|n| same(n, &self.name))
+        {
+            format!("@{} {text}", self.name)
+        } else {
+            text.into()
+        };
+        Outgoing {
+            text,
+            parent: self.parent.clone(),
+        }
+    }
+}
+pub(super) struct Button {
+    pub seq: u64,
+    pub x: i32,
+    pub y: i32,
+    pub radius: i32,
+}
+impl Button {
+    pub(super) fn hit(&self, x: i32, y: i32) -> bool {
+        (x - self.x).abs() <= self.radius && (y - self.y).abs() <= self.radius
+    }
+}
+impl App {
+    pub(super) unsafe fn start_reply(&mut self, seq: u64) {
+        let Some(r) = self.rooms.get(self.active) else {
+            return;
+        };
+        let Some(l) = r.visible().into_iter().find(|l| l.seq == seq) else {
+            return;
+        };
+        let site = l.origin.unwrap_or(r.site);
+        let Some(reply) = Reply::from_line(l, site) else {
+            return;
+        };
+        if r.site != site {
+            let combined = r.combined;
+            self.show_source(self.active, site);
+            self.rooms[self.active].combined = combined;
+            self.rooms[self.active].placeholder();
+        }
+        self.rooms[self.active].reply = Some(reply);
+        self.notice.clear();
+        self.selection = Selection::default();
+        self.history.reset();
+        offer(self.input, None);
+        SetFocus(self.input);
+        let end = GetWindowTextLengthW(self.input);
+        SendMessageW(self.input, 0xb1, end as usize, end as isize);
+        self.update();
+    }
+    pub(super) unsafe fn cancel_reply(&mut self) -> bool {
+        if self
+            .rooms
+            .get_mut(self.active)
+            .and_then(|r| r.reply.take())
+            .is_some()
+        {
+            SetFocus(self.input);
+            self.update();
+            return true;
+        }
+        false
+    }
+    pub(super) unsafe fn reply_bar(&self, dc: HDC, w: i32, h: i32) {
+        let Some(r) = self.rooms.get(self.active) else {
+            return;
+        };
+        let Some(reply) = &r.reply else { return };
+        let top = h - 109;
+        round(dc, 12, top, w - 24, 31, 8, 0x1b2232, 0x344462);
+        glyph::reply(dc, 30, top + 15, 8, 0x97c8ff);
+        let action = if reply.parent.is_some() {
+            "Reply to"
+        } else {
+            "Mention"
+        };
+        label(
+            dc,
+            47,
+            top,
+            w - 98,
+            31,
+            &format!(
+                "{:?}   {action} @{}   ·   {}",
+                r.site, reply.name, reply.preview
+            ),
+            0xc5dfff,
+            false,
+        );
+        glyph::close(dc, w - 30, top + 15, 7, 0xb6c8e1);
+    }
+}
+
+// Exercise actual hit testing, draft ownership, and routing without a network session.
+pub(super) unsafe fn check(
+    a: &mut App,
+    events: &SyncSender<Event>,
+    kick: &Receiver<Outgoing>,
+    twitch: &Receiver<Outgoing>,
+) {
+    let id = "885196de-cb67-427a-baa8-82f9b0fcd05f";
+    a.logins[1] = Login {
+        name: "viewer".into(),
+        token: "fixture".into(),
+        ..Default::default()
+    };
+    let linked = &mut a.rooms[0].linked[0];
+    linked.status = "Connected".into();
+    for (name, text) in [
+        ("Roat_", "@xQc How did that work?"),
+        ("shivy", "@Viewer, did you see that play?"),
+    ] {
+        events
+            .send(Event::Chat(Line {
+                name: name.into(),
+                text: text.into(),
+                id: id.into(),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    linked.tick(false);
+    a.zoom(18);
+    set(a.input, "unsent");
+    let dc = GetDC(a.hw);
+    a.paint(dc, 640, 410);
+    assert_eq!(a.reply_buttons.len(), 1);
+    // The ordinary message immediately above the personal one only gets
+    // an arrow while the pointer is over that row.
+    let y = a.reply_buttons[0].y;
+    a.pointer = Some((120, y - 33));
+    a.paint(dc, 640, 410);
+    assert_eq!(a.reply_buttons.len(), 2);
+    a.pointer = None;
+    a.paint(dc, 640, 410);
+    assert_eq!(a.reply_buttons.len(), 1);
+    let b = &a.reply_buttons[0];
+    let (x, y) = (b.x, b.y);
+    a.click(x, y);
+    assert_eq!(a.rooms[0].site, Site::Kick);
+    assert!(a.rooms[0].combined);
+    assert_eq!(read(a.input), "kick draft");
+    assert_eq!(a.rooms[0].reply.as_ref().unwrap().name, "shivy");
+    a.paint(dc, 640, 410);
+    assert!(a.key(27));
+    assert!(a.rooms[0].reply.is_none());
+    assert_eq!(read(a.input), "kick draft");
+    a.paint(dc, 640, 410);
+    let b = &a.reply_buttons[0];
+    a.click(b.x, b.y);
+    a.send();
+    let reply = kick.try_recv().unwrap();
+    assert_eq!(reply.parent.as_deref(), Some(id));
+    assert_eq!(reply.text, "kick draft");
+    assert!(a.rooms[0].reply.is_none());
+    assert!(twitch.try_recv().is_err());
+    a.show_source(0, Site::Twitch);
+    assert_eq!(read(a.input), "unsent");
+    ReleaseDC(a.hw, dc);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn personal_tags_require_an_exact_account() {
+        let mut l = Line {
+            name: "sender".into(),
+            ..Default::default()
+        };
+        let mut login = Login {
+            name: "Me_1".into(),
+            token: "test".into(),
+            ..Default::default()
+        };
+        for text in ["@me_1!", "hello (@Me_1),", "@Me_1:", "@other @ME_1"] {
+            l.text = text.into();
+            assert!(personal(&l, &login));
+        }
+        for text in [
+            "me_1",
+            "@me_12",
+            "@me_1.other",
+            "user@me_1",
+            "@",
+            "@streamer",
+        ] {
+            l.text = text.into();
+            assert!(!personal(&l, &login));
+        }
+        l.reply_login = "me_1".into();
+        assert!(personal(&l, &login));
+        login.token.clear();
+        assert!(!personal(&l, &login));
+    }
+    #[test]
+    fn reply_uses_parent_or_one_mention() {
+        let l = Line {
+            name: "@viewer".into(),
+            id: "885196de-cb67-427a-baa8-82f9b0fcd05f".into(),
+            ..Default::default()
+        };
+        for site in [Site::Twitch, Site::Kick] {
+            let out = Reply::from_line(&l, site).unwrap().outgoing("hi");
+            assert_eq!(out.text, "hi");
+            assert_eq!(out.parent.as_ref(), Some(&l.id));
+        }
+        let reply = Reply::from_line(&l, Site::YouTube).unwrap();
+        assert_eq!(reply.outgoing("hi").text, "@viewer hi");
+        assert_eq!(reply.outgoing("@viewer hi").text, "@viewer hi");
+        assert!(reply.outgoing("hi").parent.is_none());
+    }
+}

@@ -147,7 +147,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
         (
             "https://id.kick.com/oauth/authorize",
             "https://id.kick.com/oauth/token",
-            "chat:write",
+            "chat:write user:read",
         )
     } else {
         (
@@ -214,9 +214,47 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
             .body_mut()
             .read_json()
             .map_err(|_| fail)?;
-        return credentials(&res, &id, format!("{site:?} user"), "");
+        let mut login = credentials(&res, &id, format!("{site:?} user"), "")?;
+        resolve_handle(site, &mut login);
+        return Ok(login);
     }
     Err("Login timed out")
+}
+
+// A failed profile request must not invalidate a usable chat session.
+fn resolve_handle(site: Site, login: &mut Login) {
+    let url = match site {
+        Site::Twitch => return,
+        Site::Kick => "https://api.kick.com/public/v1/users",
+        Site::YouTube => {
+            "https://youtube.googleapis.com/youtube/v3/channels?part=snippet&mine=true&fields=items(snippet(customUrl,title))"
+        }
+    };
+    let Ok(mut response) = HTTP
+        .get(url)
+        .header("Authorization", format!("Bearer {}", login.token))
+        .call()
+    else {
+        return;
+    };
+    let Ok(data) = response.body_mut().read_json::<Value>() else {
+        return;
+    };
+    let snippet = &data["items"][0]["snippet"];
+    let handle = if site == Site::Kick {
+        data["data"][0]["name"].as_str()
+    } else {
+        snippet["customUrl"]
+            .as_str()
+            .filter(|v| v.starts_with('@'))
+            .or_else(|| snippet["title"].as_str())
+    };
+    if let Some(name) = handle
+        .map(|s| s.trim_start_matches('@'))
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    {
+        login.name = name.into();
+    }
 }
 
 pub(crate) fn now() -> u64 {
@@ -327,6 +365,8 @@ pub fn restore(site: Site, old: Option<Login>) -> Result<Login> {
     if !due(&l) {
         if initial && site == Site::Twitch {
             l.name = validate(&l.token)?
+        } else if initial {
+            resolve_handle(site, &mut l);
         }
         return Ok(l);
     }
@@ -357,6 +397,8 @@ pub fn restore(site: Site, old: Option<Login>) -> Result<Login> {
     let mut updated = credentials(&data, &id, l.name, &l.refresh)?;
     if site == Site::Twitch {
         updated.name = validate(&updated.token)?
+    } else {
+        resolve_handle(site, &mut updated);
     }
     Ok(updated)
 }

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
+    Reply,
     Smile,
     Search,
     Clock,
@@ -62,6 +63,13 @@ fn covers(shape: Shape, p: Pt) -> bool {
             || stroke(p, (x0 - size * 7.4, 21.5), (x0 + size * 7.4, 21.5), 0.95)
     };
     match shape {
+        Shape::Reply => {
+            stroke(p, (9., 4.), (2., 11.), 1.25)
+                || stroke(p, (2., 11.), (9., 18.), 1.25)
+                || stroke(p, (3., 11.), (14., 11.), 1.25)
+                || (x >= 14. && y <= 19. && ring((14., 19.), 8., 1.25))
+                || stroke(p, (22., 19.), (22., 20.), 1.25)
+        }
         Shape::Smile => {
             ring((12., 12.), 10.25, 1.1)
                 || circle((8.4, 9.5), 1.28)
@@ -315,6 +323,7 @@ macro_rules! glyph {
     };
 }
 glyph!(smile, Smile);
+glyph!(reply, Reply);
 glyph!(search, Search);
 glyph!(clock, Clock);
 glyph!(close, Close);

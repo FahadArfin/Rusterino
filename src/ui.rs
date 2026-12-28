@@ -7,6 +7,7 @@ mod grid;
 mod groups;
 mod picker;
 mod picker_test;
+mod replies;
 mod tabs;
 use crate::{
     auth,
@@ -275,9 +276,10 @@ struct Room {
     offset: usize,
     status: String,
     icons: HashMap<String, String>,
-    cmd: SyncSender<String>,
+    cmd: SyncSender<Outgoing>,
     events: Receiver<Event>,
     draft: String,
+    reply: Option<replies::Reply>,
 }
 impl Room {
     fn placeholder(&self) {
@@ -305,7 +307,7 @@ impl Room {
     fn with_channels(
         site: Site,
         name: String,
-        cmd: SyncSender<String>,
+        cmd: SyncSender<Outgoing>,
         events: Receiver<Event>,
     ) -> Self {
         Self {
@@ -326,10 +328,12 @@ impl Room {
             cmd,
             events,
             draft: String::new(),
+            reply: None,
         }
     }
     fn trend(&self, now: Instant) -> Option<&str> {
-        if self.offset > 0
+        if self.reply.is_some()
+            || self.offset > 0
             || !(self.status.starts_with("Connected") || self.status.starts_with("Recent"))
         {
             return None;
@@ -422,6 +426,8 @@ struct App {
     joining: bool,
     link_to: Option<usize>,
     tab_hover: bool,
+    pointer: Option<(i32, i32)>,
+    reply_buttons: Vec<replies::Button>,
     body_font: HFONT,
     title_font: HFONT,
     testing: bool,
@@ -465,6 +471,7 @@ impl App {
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.draft = read(self.input)
         }
+        self.reply_buttons.clear();
         self.active = i;
         self.notice.clear();
         if let Some(r) = self.rooms.get_mut(i) {
@@ -534,15 +541,21 @@ impl App {
         if t.is_empty() {
             return;
         }
-        if t.len() > 450 || t.contains(['\r', '\n']) {
+        let mut msg = if let Some(reply) = &r.reply {
+            reply.outgoing(t)
+        } else {
+            Outgoing {
+                text: t.to_owned(),
+                parent: None,
+            }
+        };
+        if msg.text.len() > 450 || msg.text.contains(['\r', '\n', '\0']) {
             self.say("Message too long • 450 bytes maximum");
             return;
         }
-        let msg = if r.site == Site::Kick {
-            crate::kick_emotes::outbound(t, &r.icons)
-        } else {
-            t.to_owned()
-        };
+        if r.site == Site::Kick {
+            msg.text = crate::kick_emotes::outbound(&msg.text, &r.icons)
+        }
         if r.cmd.try_send(msg).is_ok() {
             for name in t.split_whitespace().take(25) {
                 if let Some(e) = r.catalog.items.iter().find(|e| e.name == name) {
@@ -551,6 +564,8 @@ impl App {
             }
             self.picker.dirty = true;
             self.history.reset();
+            self.rooms[self.active].reply = None;
+            self.update();
             set(self.input, "")
         } else {
             self.say("Unable to queue message")
@@ -850,8 +865,13 @@ impl App {
             && !self.testing
             && GetCursorPos(&mut cursor) != 0
             && WindowFromPoint(cursor) == self.hw
-            && ScreenToClient(self.hw, &mut cursor) != 0
-            && tabs::hover(self.width(), &self.rooms, self.active, cursor.x, cursor.y);
+            && ScreenToClient(self.hw, &mut cursor) != 0;
+        let pointer =
+            (hover && cursor.y >= 94 && !self.picker.open).then_some((cursor.x, cursor.y));
+        dirty |= self.pointer != pointer;
+        self.pointer = pointer;
+        let hover =
+            hover && tabs::hover(self.width(), &self.rooms, self.active, cursor.x, cursor.y);
         dirty |= self.tab_hover != hover;
         self.tab_hover = hover;
         if self.picker.open {
@@ -920,6 +940,7 @@ impl App {
         }
         self.animating = false;
         self.selection.spans.clear();
+        self.reply_buttons.clear();
         let mut status = String::new();
         if let Some(r) = self.rooms.get_mut(self.active) {
             if r.offset > 0 {
@@ -942,8 +963,9 @@ impl App {
                 )
             }
             let saved = SaveDC(dc);
-            IntersectClipRect(dc, 0, 94, w, h - 74);
-            let mut bottom = h - 79;
+            let edge = h - if r.reply.is_some() { 112 } else { 74 };
+            IntersectClipRect(dc, 0, 94, w, edge);
+            let mut bottom = edge - 5;
             let mut rows = Vec::new();
             let mut added = 0;
             let cap = (self.size + 15) * 4;
@@ -966,6 +988,7 @@ impl App {
                 } else {
                     &r.linked.iter().find(|s| s.site == source).unwrap().icons
                 };
+                let personal = replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + 9;
                 let mut spans = Vec::new();
                 let mut x = if l.moderator || l.subscriber {
@@ -982,7 +1005,8 @@ impl App {
                     name.push(':')
                 }
                 let mut add = |word: &str, bold: bool| {
-                    let url = if bold {
+                    let tagged = !bold && replies::mention(word).is_some();
+                    let url = if bold || tagged {
                         None
                     } else {
                         l.icons.get(word).or_else(|| icons.get(word))
@@ -990,13 +1014,21 @@ impl App {
                     let img = url.and_then(|u| self.cache.get(u));
                     let mut extent = SIZE::default();
                     let chars = wide(word);
-                    SelectObject(dc, if bold { self.bold } else { self.normal });
+                    SelectObject(
+                        dc,
+                        if bold || tagged {
+                            self.bold
+                        } else {
+                            self.normal
+                        },
+                    );
                     GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut extent);
                     let width = img
                         .map(|b| (lineh - 1) * b.w / b.h.max(1))
                         .unwrap_or(extent.cx)
                         .min(w - 28);
-                    if x + width > w - 12 && x > 14 {
+                    let right_margin = if row == 0 && personal { 46 } else { 12 };
+                    if x + width > w - right_margin && x > 14 {
                         x = 14;
                         row += 1
                     }
@@ -1006,6 +1038,7 @@ impl App {
                         width,
                         word.to_string(),
                         bold,
+                        tagged,
                         if img.is_some() { url.cloned() } else { None },
                     ));
                     x += width + self.size / 3;
@@ -1021,7 +1054,7 @@ impl App {
                     added += height
                 }
                 bottom -= height;
-                rows.push((l, bottom, height, spans));
+                rows.push((l, bottom, height, spans, personal));
                 if bottom + cap < 94 {
                     break;
                 }
@@ -1035,19 +1068,14 @@ impl App {
             }
             let shift = self.frozen_shift;
             let lineh = self.size + 9;
-            for (l, base, height, spans) in rows {
+            for (l, base, height, spans, personal) in rows {
                 let bottom = base + shift;
-                if bottom >= h - 74 {
+                if bottom >= edge {
                     continue;
                 }
-                if l.text.split_whitespace().any(|word| {
-                    word.strip_prefix('@').is_some_and(|name| {
-                        name.trim_end_matches([',', ':'])
-                            .eq_ignore_ascii_case(&r.name)
-                    })
-                }) {
-                    rect(dc, 0, bottom, w, height, 0x24170f);
-                    rect(dc, 7, bottom, 3, height, ACCENT)
+                if personal {
+                    rect(dc, 0, bottom, w, height, 0x192338);
+                    rect(dc, 4, bottom, 3, height, 0x76b9ff);
                 }
                 let badge = (self.size * 2 / 5).max(5);
                 let mut badge_x = 14 + self.size / 2;
@@ -1066,9 +1094,11 @@ impl App {
                 } else if l.subscriber {
                     glyph::star(dc, badge_x, bottom + 3 + lineh / 2, badge, 0xd09cff, true)
                 }
-                for (index, (x, row, width, word, bold, url)) in spans.into_iter().enumerate() {
+                for (index, (x, row, width, word, bold, tagged, url)) in
+                    spans.into_iter().enumerate()
+                {
                     let y = bottom + 3 + row * lineh;
-                    if y + lineh < 94 || y >= h - 74 {
+                    if y + lineh < 94 || y >= edge {
                         continue;
                     }
                     let point = Point(l.seq, index + usize::from(l.name.is_empty()));
@@ -1099,7 +1129,14 @@ impl App {
                         icon(dc, b, x, y, width, lineh - 1);
                         continue;
                     }
-                    SelectObject(dc, if bold { self.bold } else { self.normal });
+                    SelectObject(
+                        dc,
+                        if bold || tagged {
+                            self.bold
+                        } else {
+                            self.normal
+                        },
+                    );
                     let c = if bold {
                         if l.color == 0 {
                             [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9]
@@ -1115,14 +1152,46 @@ impl App {
                                 blue.saturating_add(lift),
                             ])
                         }
-                    } else if word.starts_with('@') {
-                        ACCENT
+                    } else if tagged {
+                        if personal { 0x9cd6ff } else { 0xa7bfff }
                     } else if l.name.is_empty() {
                         MUTED
                     } else {
                         WHITE
                     };
                     label(dc, x, y, width + 2, lineh, &word, c, false);
+                }
+                let over = self
+                    .pointer
+                    .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge));
+                if (personal || over)
+                    && !l.name.is_empty()
+                    && !l.name.ends_with(" · local")
+                    && self.selection.anchor.is_none()
+                {
+                    let radius = (lineh / 2 + 1).clamp(10, 14);
+                    let cy = (bottom.max(94) + height.min(lineh + 6) / 2).min(edge - radius);
+                    if cy >= 94 + radius && cy + radius <= bottom + height {
+                        let b = replies::Button {
+                            seq: l.seq,
+                            x: w - 24,
+                            y: cy,
+                            radius,
+                        };
+                        let hot = self.pointer.is_some_and(|(x, y)| b.hit(x, y));
+                        round(
+                            dc,
+                            b.x - radius,
+                            cy - radius,
+                            radius * 2,
+                            radius * 2,
+                            7,
+                            if hot { 0x325886 } else { 0x212d42 },
+                            if hot { 0x86c3ff } else { 0x3a506c },
+                        );
+                        glyph::reply(dc, b.x, cy, radius - 4, if hot { WHITE } else { 0xabceff });
+                        self.reply_buttons.push(b);
+                    }
                 }
                 if bottom < 94 {
                     break;
@@ -1160,7 +1229,15 @@ impl App {
         } else {
             &status
         };
+        let replying = self
+            .rooms
+            .get(self.active)
+            .is_some_and(|r| r.reply.is_some());
+        if !self.picker.open {
+            self.reply_bar(dc, w, h)
+        }
         if !notice.is_empty() && !self.picker.open {
+            let h = if replying { h - 37 } else { h };
             round(dc, 12, h - 109, w - 24, 30, 7, 0x232326, 0x47474b);
             label(dc, 22, h - 109, w - 44, 30, notice, 0xffc094, false);
         }
@@ -1258,7 +1335,20 @@ impl App {
             }
             return;
         }
-        if y >= h - 110
+        let replying = self
+            .rooms
+            .get(self.active)
+            .is_some_and(|r| r.reply.is_some());
+        if replying && y >= h - 112 {
+            if x >= w - 50 {
+                self.cancel_reply();
+            } else {
+                SetFocus(self.input);
+            }
+            return;
+        }
+        let notice_top = h - if replying { 147 } else { 110 };
+        if y >= notice_top
             && (!self.notice.is_empty()
                 || self.rooms.get(self.active).is_some_and(|r| r.offset > 0))
         {
@@ -1267,6 +1357,10 @@ impl App {
                 r.offset = 0;
             }
             self.update();
+            return;
+        }
+        if let Some(b) = self.reply_buttons.iter().find(|b| b.hit(x, y)) {
+            self.start_reply(b.seq);
             return;
         }
         {
@@ -1438,6 +1532,9 @@ impl App {
         }
         if self.joining && k == 27 {
             self.cancel_join();
+            return true;
+        }
+        if k == 27 && self.cancel_reply() {
             return true;
         }
         if ctrl && k == 69 {
@@ -1672,6 +1769,8 @@ pub unsafe fn run() {
         joining: false,
         link_to: None,
         tab_hover: false,
+        pointer: None,
+        reply_buttons: vec![],
         library: if testing {
             Default::default()
         } else {
@@ -1845,7 +1944,7 @@ pub unsafe fn run() {
                     assert_eq!(read(input), "Kappa");
                     assert!(out.try_recv().is_err());
                     a.send();
-                    assert_eq!(out.try_recv().unwrap(), "Kappa");
+                    assert_eq!(out.try_recv().unwrap().text, "Kappa");
                     a.refresh_preview(now);
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_some()));
                     a.refresh_preview(now + std::time::Duration::from_secs(3));
@@ -1879,8 +1978,9 @@ pub unsafe fn run() {
                     a.paint(dc, bounds.right, bounds.bottom);
                     ReleaseDC(hw, dc);
                     a.send();
-                    assert_eq!(out.try_recv().unwrap(), "twitch draft");
+                    assert_eq!(out.try_recv().unwrap().text, "twitch draft");
                     assert!(other_out.try_recv().is_err());
+                    replies::check(&mut a, &events, &other_out, &out);
                     DestroyWindow(hw);
                 } else {
                     a.tick()

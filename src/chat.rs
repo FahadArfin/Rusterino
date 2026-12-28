@@ -87,6 +87,8 @@ pub struct Login {
 #[derive(Default)]
 pub struct Line {
     pub origin: Option<Site>,
+    pub reply_login: String,
+    pub sender_login: String,
     pub moderator: bool,
     pub subscriber: bool,
     // Only newly received viewer messages participate in live suggestions.
@@ -113,12 +115,46 @@ pub enum Event {
     Remove(String),
     Clear(String),
 }
+#[derive(Debug)]
+pub struct Outgoing {
+    pub text: String,
+    pub parent: Option<String>,
+}
+impl Outgoing {
+    fn twitch(&self, room: &str) -> String {
+        let prefix = self
+            .parent
+            .as_deref()
+            .filter(|id| valid_parent(id))
+            .map(|id| format!("@reply-parent-msg-id={id} "))
+            .unwrap_or_default();
+        format!("{prefix}PRIVMSG #{room} :{}", self.text)
+    }
+    fn kick(&self, owner: u64) -> Value {
+        let mut body = json!({"broadcaster_user_id":owner,"content":self.text,"type":"user"});
+        if let Some(id) = self.parent.as_deref().filter(|id| valid_parent(id)) {
+            body["reply_to_message_id"] = json!(id);
+        }
+        body
+    }
+}
+pub fn valid_parent(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 pub struct Session {
     pub site: Site,
     pub room: String,
     pub login: Login,
     pub tx: SyncSender<Event>,
-    pub rx: Receiver<String>,
+    pub rx: Receiver<Outgoing>,
 }
 impl Session {
     fn emit(&self, e: Event) -> Result<()> {
@@ -127,9 +163,9 @@ impl Session {
     fn status(&self, msg: &str) -> Result<()> {
         self.emit(Event::Status(msg.into()))
     }
-    fn outgoing(&self) -> Result<Option<String>> {
+    fn outgoing(&self) -> Result<Option<Outgoing>> {
         match self.rx.try_recv() {
-            Ok(t) if !t.is_empty() && !t.contains(['\r', '\n', '\0']) => Ok(Some(t)),
+            Ok(t) if !t.text.is_empty() && !t.text.contains(['\r', '\n', '\0']) => Ok(Some(t)),
             Ok(_) | Err(TryRecvError::Empty) => Ok(None),
             Err(_) => Err("Closed"),
         }
@@ -206,11 +242,11 @@ impl Session {
             }
             if let Some(msg) = self.outgoing()? {
                 if !self.login.token.is_empty() {
-                    ws.send(Message::text(format!("PRIVMSG #{} :{msg}", self.room)))
+                    ws.send(Message::text(msg.twitch(&self.room)))
                         .map_err(|_| "Send failed • reconnecting")?;
                     self.emit(Event::Chat(Line {
                         name: format!("{} · local", self.login.name),
-                        text: msg,
+                        text: msg.text,
                         ..Default::default()
                     }))?;
                 }
@@ -330,10 +366,7 @@ impl Session {
             }
             initial = false;
             self.wait(3000, |t| {
-                self.post(
-                    "https://api.kick.com/public/v1/chat",
-                    json!({"broadcaster_user_id":owner,"content":t,"type":"user"}),
-                )
+                self.post("https://api.kick.com/public/v1/chat", t.kick(owner))
             })?;
         }
     }
@@ -345,7 +378,7 @@ impl Session {
                 .send_json(body)
                 .is_ok()
     }
-    fn wait(&self, ms: u64, mut post: impl FnMut(String) -> bool) -> Result<()> {
+    fn wait(&self, ms: u64, mut post: impl FnMut(Outgoing) -> bool) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
             match self
@@ -416,7 +449,7 @@ impl Session {
                 .as_str()
                 .ok_or("Broadcast ended")?
                 .into();
-            self.wait(data["pollingIntervalMillis"].as_u64().unwrap_or(5000).max(5000),|t|self.post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet",json!({"snippet":{"liveChatId":id,"type":"textMessageEvent","textMessageDetails":{"messageText":t}}})))?;
+            self.wait(data["pollingIntervalMillis"].as_u64().unwrap_or(5000).max(5000),|t|self.post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet",json!({"snippet":{"liveChatId":id,"type":"textMessageEvent","textMessageDetails":{"messageText":t.text}}})))?;
         }
     }
 }
@@ -441,6 +474,13 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
             .into()
     }
     let mut l = Line {
+        sender_login: prefix
+            .trim_start_matches(':')
+            .split('!')
+            .next()
+            .unwrap_or_default()
+            .into(),
+        reply_login: tag(tags, "reply-parent-user-login").into(),
         moderator: tag(tags, "mod") == "1",
         subscriber: tag(tags, "subscriber") == "1",
         live: Some((Instant::now(), tag(tags, "user-id").into())),
@@ -493,4 +533,28 @@ mod tests {
         assert!(l.icons["Kappa"].contains("/25/"));
         assert_eq!(l.icons.len(), 2);
     }
+}
+
+#[test]
+fn reply_payloads() {
+    let id = "885196de-cb67-427a-baa8-82f9b0fcd05f";
+    let mut msg = Outgoing {
+        text: "hello".into(),
+        parent: Some(id.into()),
+    };
+    assert_eq!(
+        msg.twitch("test"),
+        format!("@reply-parent-msg-id={id} PRIVMSG #test :hello")
+    );
+    assert_eq!(msg.kick(42)["reply_to_message_id"], id);
+    msg.parent = Some("bogus id".into());
+    assert_eq!(msg.twitch("test"), "PRIVMSG #test :hello");
+    assert!(msg.kick(42).get("reply_to_message_id").is_none());
+    let l = parse_line(
+        "reply-parent-user-login=me;display-name=Other",
+        ":other!other@host",
+        "hello",
+    );
+    assert_eq!(l.reply_login, "me");
+    assert_eq!(l.sender_login, "other");
 }
