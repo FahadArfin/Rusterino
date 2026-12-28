@@ -1,0 +1,1001 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+use crate::{
+    auth,
+    chat::*,
+    emotes::{self, Bitmap},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    ptr::{null, null_mut},
+    sync::mpsc::*,
+    thread,
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+const BG: u32 = 0x15161b;
+const PANEL: u32 = 0x202128;
+const FIELD: u32 = 0x30313c;
+const MUTED: u32 = 0xa7aabb;
+const WHITE: u32 = 0xf1f1f6;
+const ACCENT: u32 = 0xb49aff;
+const COLORS: [u32; 3] = [ACCENT, 0x69e577, 0xff797d];
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn rgb(c: u32) -> u32 {
+    c.swap_bytes() >> 8
+}
+unsafe fn rect(dc: HDC, x: i32, y: i32, w: i32, h: i32, c: u32) {
+    let b = CreateSolidBrush(rgb(c));
+    FillRect(
+        dc,
+        &RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        b,
+    );
+    DeleteObject(b);
+}
+unsafe fn font(n: i32, bold: bool) -> HFONT {
+    CreateFontW(
+        -n,
+        0,
+        0,
+        0,
+        if bold { 650 } else { 400 },
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe UI").as_ptr(),
+    )
+}
+unsafe fn label(dc: HDC, x: i32, y: i32, w: i32, h: i32, t: &str, c: u32, center: bool) {
+    SetTextColor(dc, rgb(c));
+    DrawTextW(
+        dc,
+        wide(t).as_mut_ptr(),
+        -1,
+        &mut RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        DT_SINGLELINE
+            | DT_VCENTER
+            | DT_END_ELLIPSIS
+            | DT_NOPREFIX
+            | if center { DT_CENTER } else { 0 },
+    );
+}
+unsafe fn read(hwnd: HWND) -> String {
+    let mut b = [0; 1024];
+    let n = GetWindowTextW(hwnd, b.as_mut_ptr(), 1024);
+    String::from_utf16_lossy(&b[..n as usize])
+}
+unsafe fn set(hwnd: HWND, t: &str) {
+    SetWindowTextW(hwnd, wide(t).as_ptr());
+}
+unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: b.w,
+        biHeight: -b.h,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let mut bits = null_mut();
+    let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() {
+        return;
+    }
+    std::ptr::copy_nonoverlapping(b.pixels.as_ptr(), bits.cast(), b.pixels.len());
+    let source = CreateCompatibleDC(dc);
+    let old = SelectObject(source, bmp);
+    AlphaBlend(
+        dc,
+        x,
+        y,
+        w,
+        h,
+        source,
+        0,
+        0,
+        b.w,
+        b.h,
+        BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        },
+    );
+    SelectObject(source, old);
+    DeleteDC(source);
+    DeleteObject(bmp);
+}
+struct Room {
+    site: Site,
+    name: String,
+    lines: VecDeque<Line>,
+    offset: usize,
+    unread: usize,
+    status: String,
+    icons: HashMap<String, String>,
+    cmd: SyncSender<String>,
+    events: Receiver<Event>,
+    draft: String,
+}
+impl Room {
+    fn new(site: Site, name: String, login: Login) -> Self {
+        let (tx, events) = sync_channel(300);
+        let (cmd, rx) = sync_channel(4);
+        let worker = Session {
+            site,
+            room: name.clone(),
+            login,
+            tx,
+            rx,
+        };
+        thread::spawn(move || worker.run());
+        Self {
+            site,
+            name,
+            lines: Default::default(),
+            offset: 0,
+            unread: 0,
+            status: "Connecting…".into(),
+            icons: Default::default(),
+            cmd,
+            events,
+            draft: String::new(),
+        }
+    }
+    fn tick(&mut self, active: bool) -> bool {
+        let mut dirty = false;
+        for e in self.events.try_iter().take(150) {
+            dirty = true;
+            match e {
+                Event::Chat(l) => {
+                    self.lines.push_back(l);
+                    if self.lines.len() > 350 {
+                        self.lines.pop_front();
+                    }
+                    if self.offset > 0 {
+                        self.offset += 1
+                    }
+                    if !active {
+                        self.unread += 1
+                    }
+                }
+                Event::Status(t) => self.status = t,
+                Event::Emotes(m) => self.icons.extend(m),
+                Event::Remove(id) => self.lines.retain(|l| l.id != id),
+                Event::Clear(name) => self
+                    .lines
+                    .retain(|l| !name.is_empty() && !l.name.eq_ignore_ascii_case(&name)),
+            }
+        }
+        self.offset = self.offset.min(self.lines.len().saturating_sub(1));
+        dirty
+    }
+}
+type Images = HashMap<String, Option<Bitmap>>;
+struct Cache {
+    map: Images,
+    order: VecDeque<String>,
+    queue: SyncSender<String>,
+    rx: Receiver<(String, Option<Bitmap>)>,
+}
+impl Cache {
+    fn new() -> Self {
+        let (queue, jobs) = sync_channel::<String>(64);
+        let (tx, rx) = sync_channel(32);
+        thread::spawn(move || {
+            for url in jobs {
+                let img = emotes::fetch(&url);
+                if tx.send((url, img)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            map: Default::default(),
+            order: Default::default(),
+            queue,
+            rx,
+        }
+    }
+    fn get(&mut self, url: &str) -> Option<&Bitmap> {
+        if !self.map.contains_key(url) && self.queue.try_send(url.into()).is_ok() {
+            if self.order.len() >= 192
+                && let Some(key) = self.order.pop_front()
+            {
+                self.map.remove(&key);
+            }
+            self.order.push_back(url.into());
+            self.map.insert(url.into(), None);
+        }
+        self.map.get(url)?.as_ref()
+    }
+    fn tick(&mut self) -> bool {
+        let mut dirty = false;
+        for (url, b) in self.rx.try_iter() {
+            if let Some(slot) = self.map.get_mut(&url) {
+                *slot = b;
+                dirty = true
+            }
+        }
+        dirty
+    }
+}
+enum Account {
+    Notice(String),
+    Done(usize, Result<Login>),
+}
+struct App {
+    hw: HWND,
+    channel: HWND,
+    input: HWND,
+    rooms: Vec<Room>,
+    active: usize,
+    provider: usize,
+    logins: [Login; 3],
+    cache: Cache,
+    size: i32,
+    normal: HFONT,
+    bold: HFONT,
+    small: HFONT,
+    account_tx: Sender<Account>,
+    account_rx: Receiver<Account>,
+    pending: bool,
+    notice: String,
+    last: Instant,
+    first_tab: usize,
+    testing: bool,
+}
+impl App {
+    unsafe fn update(&self) {
+        InvalidateRect(self.hw, null(), 0);
+    }
+    unsafe fn say(&mut self, t: &str) {
+        self.notice = t.into();
+        self.last = Instant::now();
+        self.update()
+    }
+    unsafe fn resize(&self, w: i32, h: i32) {
+        MoveWindow(self.channel, 126, 16, (w - 334).max(30), 23, 1);
+        MoveWindow(self.input, 22, h - 45, (w - 138).max(50), 24, 1);
+    }
+    unsafe fn zoom(&mut self, n: i32) {
+        self.size = n.clamp(10, 36);
+        DeleteObject(self.normal);
+        DeleteObject(self.bold);
+        self.normal = font(self.size, false);
+        self.bold = font(self.size, true);
+        self.update()
+    }
+    unsafe fn select(&mut self, i: usize) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.draft = read(self.input)
+        }
+        self.active = i;
+        self.notice.clear();
+        if let Some(r) = self.rooms.get_mut(i) {
+            self.provider = r.site as usize;
+            r.unread = 0;
+            set(self.input, &r.draft);
+            set(self.channel, &r.name);
+            SetFocus(self.input);
+        } else {
+            set(self.input, "");
+            SetFocus(self.channel);
+        }
+        self.update()
+    }
+    unsafe fn join(&mut self) {
+        let site = SITES[self.provider];
+        let Some(name) = site.parse(&read(self.channel)) else {
+            self.say(if site == Site::YouTube {
+                "Paste a YouTube live URL or video ID"
+            } else {
+                "Enter a channel name or URL"
+            });
+            return;
+        };
+        if let Some(i) = self
+            .rooms
+            .iter()
+            .position(|r| r.site == site && r.name == name)
+        {
+            self.select(i);
+            return;
+        }
+        if self.rooms.len() >= 8 {
+            self.say("Close a tab first • 8 channels maximum");
+            return;
+        }
+        self.rooms
+            .push(Room::new(site, name, self.logins[self.provider].clone()));
+        self.select(self.rooms.len() - 1)
+    }
+    unsafe fn close(&mut self, i: usize) {
+        if i >= self.rooms.len() {
+            return;
+        }
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.draft = read(self.input)
+        }
+        self.rooms.remove(i);
+        let next =
+            (self.active - usize::from(i < self.active)).min(self.rooms.len().saturating_sub(1));
+        self.active = usize::MAX;
+        self.select(next)
+    }
+    unsafe fn send(&mut self) {
+        let Some(r) = self.rooms.get(self.active) else {
+            self.join();
+            return;
+        };
+        if self.logins[r.site as usize].token.is_empty() {
+            self.accounts();
+            return;
+        }
+        if !(r.status.starts_with("Connected") || r.status.starts_with("Recent")) {
+            self.say("Wait for a connection before sending");
+            return;
+        }
+        let t = read(self.input);
+        let t = t.trim();
+        if t.is_empty() {
+            return;
+        }
+        if t.len() > 450 || t.contains(['\r', '\n']) {
+            self.say("Message too long • 450 bytes maximum");
+            return;
+        }
+        if r.cmd.try_send(t.into()).is_ok() {
+            set(self.input, "")
+        } else {
+            self.say("Unable to queue message")
+        }
+    }
+    unsafe fn menu(&self, items: &[String], x: i32, y: i32) -> usize {
+        let menu = CreatePopupMenu();
+        for (i, item) in items.iter().enumerate() {
+            AppendMenuW(menu, MF_STRING, i + 1, wide(item).as_ptr());
+        }
+        let mut p = POINT { x, y };
+        ClientToScreen(self.hw, &mut p);
+        let choice = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, self.hw, null());
+        DestroyMenu(menu);
+        choice as usize
+    }
+    unsafe fn accounts(&mut self) {
+        let mut items = Vec::new();
+        for (i, site) in SITES.iter().enumerate() {
+            items.push(if self.logins[i].token.is_empty() {
+                format!("Sign in to {site:?}")
+            } else {
+                format!("Sign out • {}", self.logins[i].name)
+            })
+        }
+        items.push("API settings…".into());
+        items.push("Reconnect current channel".into());
+        let n = self.menu(&items, self.width() - 195, 48);
+        if n == 4 {
+            auth::settings();
+            self.say("Save providers.json, then sign in or reconnect");
+            return;
+        }
+        if n == 5 {
+            if let Some(r) = self.rooms.get_mut(self.active) {
+                *r = Room::new(r.site, r.name.clone(), self.logins[r.site as usize].clone());
+            }
+            self.notice.clear();
+            self.update();
+            return;
+        }
+        if n == 0 {
+            return;
+        }
+        let i = n - 1;
+        if !self.logins[i].token.is_empty() {
+            self.reconnect(i, Login::default());
+            self.say("Signed out");
+            return;
+        }
+        if self.pending {
+            self.say("Sign-in already in progress");
+            return;
+        }
+        self.pending = true;
+        self.say("Starting sign-in…");
+        let tx = self.account_tx.clone();
+        thread::spawn(move || {
+            let res = auth::login(SITES[i], |s| {
+                let _ = tx.send(Account::Notice(s));
+            });
+            let _ = tx.send(Account::Done(i, res));
+        });
+    }
+    fn reconnect(&mut self, i: usize, login: Login) {
+        self.logins[i] = login;
+        for r in &mut self.rooms {
+            if r.site == SITES[i] {
+                *r = Room::new(r.site, r.name.clone(), self.logins[i].clone())
+            }
+        }
+    }
+    unsafe fn tick(&mut self) {
+        let mut dirty = self.cache.tick();
+        while let Ok(a) = self.account_rx.try_recv() {
+            match a {
+                Account::Notice(t) => self.say(&t),
+                Account::Done(i, result) => {
+                    self.pending = false;
+                    match result {
+                        Ok(l) => {
+                            self.reconnect(i, l);
+                            self.say("Signed in")
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
+            }
+        }
+        if !self.pending && !self.notice.is_empty() && self.last.elapsed().as_secs() > 8 {
+            self.notice.clear();
+            dirty = true
+        }
+        for (i, r) in self.rooms.iter_mut().enumerate() {
+            dirty |= r.tick(self.active == i)
+        }
+        if dirty {
+            self.update()
+        }
+    }
+    unsafe fn width(&self) -> i32 {
+        let mut r = RECT::default();
+        GetClientRect(self.hw, &mut r);
+        r.right
+    }
+
+    unsafe fn paint(&mut self, screen: HDC, w: i32, h: i32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let dc = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let prev = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SelectObject(dc, self.small);
+        rect(dc, 0, 0, w, h, BG);
+        rect(dc, 0, 0, w, 54, PANEL);
+        rect(dc, 12, 10, 98, 34, FIELD);
+        label(
+            dc,
+            12,
+            10,
+            98,
+            34,
+            &format!("{:?}  ▾", SITES[self.provider]),
+            COLORS[self.provider],
+            true,
+        );
+        rect(dc, 118, 10, w - 318, 34, FIELD);
+        rect(dc, w - 192, 10, 68, 34, ACCENT);
+        label(dc, w - 192, 10, 68, 34, "Join", BG, true);
+        label(dc, w - 119, 10, 111, 34, "Accounts  ▾", WHITE, true);
+        let visible = ((w - 12) / 154).max(1) as usize;
+        self.first_tab = self
+            .first_tab
+            .min(self.active)
+            .min(self.rooms.len().saturating_sub(visible))
+            .max((self.active + 1).saturating_sub(visible));
+        for (n, r) in self
+            .rooms
+            .iter()
+            .enumerate()
+            .skip(self.first_tab)
+            .take(visible)
+        {
+            let x = 8 + 154 * (n - self.first_tab) as i32;
+            let c = COLORS[r.site as usize];
+            if n == self.active {
+                rect(dc, x, 58, 151, 35, PANEL);
+                rect(dc, x, 91, 151, 2, c)
+            }
+            let mut title = format!("#{}", r.name);
+            if r.unread > 0 {
+                title = format!("{}  {title}", r.unread.min(999))
+            }
+            label(dc, x + 10, 58, 110, 33, &title, c, false);
+            label(dc, x + 121, 58, 29, 33, "×", MUTED, true);
+        }
+        if self.rooms.len() > visible {
+            label(dc, w - 38, 59, 35, 32, "☰", WHITE, true)
+        }
+        let mut status = "Choose a service and join a channel".to_owned();
+        let mut action = "Join";
+        if let Some(r) = self.rooms.get(self.active) {
+            let login = &self.logins[r.site as usize];
+            action = if login.token.is_empty() {
+                "Sign in"
+            } else {
+                "Send"
+            };
+            let who = if login.name.is_empty() {
+                "Guest"
+            } else {
+                &login.name
+            };
+            status = format!("{:?}   •   {}   •   {who}", r.site, r.status);
+            if !r.icons.is_empty() {
+                status.push_str(&format!("   •   {} emotes", r.icons.len()))
+            }
+            if r.offset > 0 {
+                status = "Paused   •   Click here or press End to resume".into()
+            }
+            if r.lines.is_empty() {
+                label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
+                label(
+                    dc,
+                    16,
+                    h / 2,
+                    w - 32,
+                    32,
+                    "Waiting for chat messages",
+                    MUTED,
+                    true,
+                )
+            }
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, 0, 94, w, h - 92);
+            let mut bottom = h - 96;
+            for (i, l) in r.lines.iter().enumerate().rev().skip(r.offset) {
+                let lineh = self.size + 9;
+                let mut spans = Vec::new();
+                let mut x = 14;
+                let mut row = 0;
+                let mut name = l.name.clone();
+                if !name.is_empty() {
+                    name.push(':')
+                }
+                let mut add = |word: &str, bold: bool| {
+                    let url = if bold {
+                        None
+                    } else {
+                        l.icons.get(word).or_else(|| r.icons.get(word))
+                    };
+                    let img = url.and_then(|u| self.cache.get(u));
+                    let mut extent = SIZE::default();
+                    let chars = wide(word);
+                    SelectObject(dc, if bold { self.bold } else { self.normal });
+                    GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut extent);
+                    let width = img
+                        .map(|b| (lineh - 1) * b.w / b.h.max(1))
+                        .unwrap_or(extent.cx)
+                        .min(w - 28);
+                    if x + width > w - 12 && x > 14 {
+                        x = 14;
+                        row += 1
+                    }
+                    spans.push((
+                        x,
+                        row,
+                        width,
+                        word.to_string(),
+                        bold,
+                        if img.is_some() { url.cloned() } else { None },
+                    ));
+                    x += width + self.size / 3;
+                };
+                if !name.is_empty() {
+                    add(&name, true)
+                }
+                for word in l.text.split_whitespace().take(500) {
+                    add(word, false)
+                }
+                bottom -= (row + 1) * lineh + 6;
+                if i % 2 == 0 {
+                    rect(dc, 0, bottom, w, (row + 1) * lineh + 6, 0x1a1b21)
+                }
+                for (x, row, width, word, bold, url) in spans {
+                    let y = bottom + 3 + row * lineh;
+                    if let Some(url) = url
+                        && let Some(Some(b)) = self.cache.map.get(&url)
+                    {
+                        icon(dc, b, x, y, width, lineh - 1);
+                        continue;
+                    }
+                    SelectObject(dc, if bold { self.bold } else { self.normal });
+                    let c = if bold {
+                        if l.color == 0 {
+                            [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9]
+                                [l.name.bytes().map(usize::from).sum::<usize>() % 5]
+                        } else {
+                            l.color | 0x505050
+                        }
+                    } else if name.is_empty() {
+                        MUTED
+                    } else {
+                        WHITE
+                    };
+                    label(dc, x, y, width + 2, lineh, &word, c, false);
+                }
+                if bottom < 94 {
+                    break;
+                }
+            }
+            RestoreDC(dc, saved);
+        } else {
+            SelectObject(dc, self.bold);
+            label(dc, 12, h / 2 - 64, w - 24, 48, "Rusterino", ACCENT, true);
+            SelectObject(dc, self.small);
+            label(
+                dc,
+                10,
+                h / 2 - 12,
+                w - 20,
+                28,
+                "Enter a Twitch or Kick channel, or a YouTube live URL.",
+                WHITE,
+                true,
+            );
+            label(
+                dc,
+                10,
+                h / 2 + 18,
+                w - 20,
+                28,
+                "Ctrl + T   New channel      Ctrl + wheel   Zoom      Ctrl + W   Close",
+                MUTED,
+                true,
+            );
+        }
+        rect(dc, 0, h - 92, w, 92, PANEL);
+        SelectObject(dc, self.small);
+        label(
+            dc,
+            14,
+            h - 92,
+            w - 158,
+            32,
+            if self.notice.is_empty() {
+                &status
+            } else {
+                &self.notice
+            },
+            if self.notice.is_empty() {
+                MUTED
+            } else {
+                0xffc77b
+            },
+            false,
+        );
+        for (x, n, t) in [
+            (w - 135, 36, "−".to_string()),
+            (w - 99, 58, format!("{}%", self.size * 100 / 16)),
+            (w - 41, 36, "+".to_string()),
+        ] {
+            label(dc, x, h - 92, n, 32, &t, WHITE, true)
+        }
+        rect(dc, 12, h - 54, w - 116, 41, FIELD);
+        rect(dc, w - 96, h - 54, 84, 41, ACCENT);
+        label(dc, w - 96, h - 54, 84, 41, action, BG, true);
+        BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, prev);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+    }
+    unsafe fn click(&mut self, x: i32, y: i32) {
+        let mut r = RECT::default();
+        GetClientRect(self.hw, &mut r);
+        let (w, h) = (r.right, r.bottom);
+        if y < 54 {
+            if x < 115 {
+                let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 47);
+                if n > 0 {
+                    self.provider = n - 1;
+                    set(self.channel, "");
+                    SetFocus(self.channel);
+                    self.update()
+                }
+            } else if x > w - 122 {
+                self.accounts()
+            } else if x > w - 200 {
+                self.join()
+            }
+        } else if y < 94 {
+            if x >= w - 38 && self.rooms.len() > ((w - 12) / 154) as usize {
+                let n = self.menu(
+                    &self
+                        .rooms
+                        .iter()
+                        .map(|r| format!("{:?} • {}", r.site, r.name))
+                        .collect::<Vec<_>>(),
+                    w - 180,
+                    90,
+                );
+                if n > 0 {
+                    self.select(n - 1)
+                }
+            } else if x >= 8 {
+                let i = self.first_tab + ((x - 8) / 154) as usize;
+                if i < self.rooms.len() {
+                    if (x - 8) % 154 >= 121 {
+                        self.close(i)
+                    } else {
+                        self.select(i)
+                    }
+                }
+            }
+        } else if y >= h - 58 && x > w - 102 {
+            self.send()
+        } else if y >= h - 92 && y < h - 58 {
+            if x >= w - 135 {
+                self.zoom(if x < w - 99 {
+                    self.size - 1
+                } else if x < w - 41 {
+                    16
+                } else {
+                    self.size + 1
+                })
+            } else if let Some(r) = self.rooms.get_mut(self.active) {
+                r.offset = 0;
+                self.update()
+            }
+        }
+    }
+    unsafe fn scroll(&mut self, d: i32) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.offset =
+                (r.offset as i32 + d).clamp(0, r.lines.len().saturating_sub(1) as i32) as usize;
+            self.update()
+        }
+    }
+    unsafe fn key(&mut self, k: u32) -> bool {
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        match (ctrl, k) {
+            (_, 13) => {
+                if GetFocus() == self.channel {
+                    self.join()
+                } else {
+                    self.send()
+                }
+            }
+            (true, 187 | 107) => self.zoom(self.size + 1),
+            (true, 189 | 109) => self.zoom(self.size - 1),
+            (true, 48 | 96) => self.zoom(16),
+            (true, 84 | 76) => {
+                SetFocus(self.channel);
+                SendMessageW(self.channel, 0xb1, 0, -1);
+            }
+            (true, 87) => self.close(self.active),
+            (true, 9) if !self.rooms.is_empty() => {
+                self.select((self.active + 1) % self.rooms.len())
+            }
+            (false, 9) => {
+                SetFocus(if GetFocus() == self.channel {
+                    self.input
+                } else {
+                    self.channel
+                });
+            }
+            (_, 33) => self.scroll(10),
+            (_, 34) => self.scroll(-10),
+            (_, 35) if self.rooms.get(self.active).is_some_and(|r| r.offset > 0) => {
+                self.scroll(-400)
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
+    match m {
+        WM_ERASEBKGND => return 1,
+        WM_CTLCOLOREDIT => {
+            let dc = w as HDC;
+            SetBkColor(dc, rgb(FIELD));
+            SetTextColor(dc, rgb(WHITE));
+            SetDCBrushColor(dc, rgb(FIELD));
+            return GetStockObject(DC_BRUSH) as isize;
+        }
+        WM_GETMINMAXINFO => {
+            (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480, y: 320 };
+            return 0;
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        WM_SIZE | WM_PAINT => {
+            let ptr = GetWindowLongPtrW(hw, GWLP_USERDATA) as *mut App;
+            if !ptr.is_null() {
+                let mut r = RECT::default();
+                GetClientRect(hw, &mut r);
+                if m == WM_SIZE {
+                    (*ptr).resize(r.right, r.bottom);
+                    InvalidateRect(hw, null(), 0);
+                } else {
+                    let mut ps = PAINTSTRUCT::default();
+                    let dc = BeginPaint(hw, &mut ps);
+                    (*ptr).paint(dc, r.right, r.bottom);
+                    EndPaint(hw, &ps);
+                }
+                return 0;
+            }
+        }
+        _ => {}
+    }
+    DefWindowProcW(hw, m, w, l)
+}
+pub unsafe fn run() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let testing = args.iter().any(|a| a == "--self-test");
+    let instance = GetModuleHandleW(null());
+    let class = wide("RusterinoDesktop");
+    let wc = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(proc),
+        hInstance: instance,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        lpszClassName: class.as_ptr(),
+        ..Default::default()
+    };
+    assert_ne!(RegisterClassW(&wc), 0);
+    let hw = CreateWindowExW(
+        0,
+        class.as_ptr(),
+        wide("Rusterino").as_ptr(),
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        740,
+        800,
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    assert!(!hw.is_null());
+    let small = font(16, true);
+    let edit = |hint: &str| {
+        let e = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            hw,
+            null_mut(),
+            instance,
+            null(),
+        );
+        assert!(!e.is_null());
+        SendMessageW(e, WM_SETFONT, small as usize, 1);
+        SendMessageW(e, 0x1501, 1, wide(hint).as_ptr() as isize);
+        SendMessageW(e, 0xc5, 900, 0);
+        e
+    };
+    let channel = edit("Channel or live URL");
+    let input = edit("Write a message…");
+    let (account_tx, account_rx) = channel_pair();
+    let mut a = Box::new(App {
+        hw,
+        channel,
+        input,
+        rooms: vec![],
+        active: 0,
+        provider: 0,
+        logins: Default::default(),
+        cache: Cache::new(),
+        size: 16,
+        normal: font(16, false),
+        bold: font(16, true),
+        small,
+        account_tx,
+        account_rx,
+        pending: false,
+        notice: String::new(),
+        last: Instant::now(),
+        first_tab: 0,
+        testing,
+    });
+    SetWindowLongPtrW(hw, GWLP_USERDATA, (&mut *a as *mut App) as isize);
+    let mut bounds = RECT::default();
+    GetClientRect(hw, &mut bounds);
+    a.resize(bounds.right, bounds.bottom);
+    if !testing {
+        let saved = std::fs::read_to_string(auth::dir().join("tabs.txt")).unwrap_or_default();
+        let list = if args.is_empty() {
+            saved.lines().map(String::from).collect()
+        } else {
+            args
+        };
+        for t in list {
+            if let Some(n) = t.strip_prefix("zoom=") {
+                a.zoom(n.parse().unwrap_or(16));
+                continue;
+            }
+            let (site, name) = t.split_once(':').unwrap_or(("twitch", &t));
+            a.provider = match site {
+                "kick" => 1,
+                "youtube" => 2,
+                _ => 0,
+            };
+            set(channel, name);
+            a.join();
+        }
+    }
+    ShowWindow(hw, SW_SHOW);
+    UpdateWindow(hw);
+    SetFocus(channel);
+    SendMessageW(channel, 0xb1, 0, -1);
+    SetTimer(hw, 1, 80, None);
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        match msg.message {
+            WM_TIMER if msg.hwnd == hw => {
+                if a.testing {
+                    DestroyWindow(hw);
+                } else {
+                    a.tick()
+                }
+                continue;
+            }
+            WM_KEYDOWN if a.key(msg.wParam as u32) => continue,
+            WM_LBUTTONDOWN if msg.hwnd == hw => {
+                a.click(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                continue;
+            }
+            WM_MOUSEWHEEL => {
+                let d = ((msg.wParam >> 16) as i16 as i32).signum();
+                if GetKeyState(17) < 0 {
+                    a.zoom(a.size + d)
+                } else {
+                    a.scroll(3 * d)
+                }
+                continue;
+            }
+            _ => {}
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if !testing && std::env::args().len() == 1 {
+        let mut list = format!("zoom={}\n", a.size);
+        for r in &a.rooms {
+            list.push_str(&format!(
+                "{}:{}\n",
+                format!("{:?}", r.site).to_lowercase(),
+                r.name
+            ))
+        }
+        let _ = std::fs::write(auth::dir().join("tabs.txt"), list);
+    }
+}
+fn channel_pair() -> (Sender<Account>, Receiver<Account>) {
+    channel()
+}

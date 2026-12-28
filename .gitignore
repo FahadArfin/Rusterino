@@ -1,0 +1,8 @@
+/target/
+/dist/
+.env*
+*.exe
+*.pdb
+*.log
+credentials*.json
+client_secret*.json

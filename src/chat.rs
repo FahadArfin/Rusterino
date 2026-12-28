@@ -1,0 +1,465 @@
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        LazyLock,
+        mpsc::{Receiver, SyncSender, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, stream::MaybeTlsStream};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into()
+});
+pub fn get(url: &str) -> Result<Value> {
+    HTTP.get(url)
+        .call()
+        .map_err(|_| "Request failed")?
+        .body_mut()
+        .read_json()
+        .map_err(|_| "Invalid response")
+}
+pub fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Site {
+    Twitch,
+    Kick,
+    YouTube,
+}
+use Site::*;
+pub const SITES: [Site; 3] = [Twitch, Kick, YouTube];
+impl Site {
+    pub fn parse(self, input: &str) -> Option<String> {
+        let raw = input.trim().trim_start_matches('#');
+        let mut name = raw.to_owned();
+        if raw.contains('/') {
+            let u = url::Url::parse(raw)
+                .or_else(|_| url::Url::parse(&format!("https://{raw}")))
+                .ok()?;
+            let host = u.host_str()?.trim_start_matches("www.");
+            let mut path = u.path_segments()?;
+            let first = path.next()?;
+            name = match (self, host, first) {
+                (Twitch, "twitch.tv", v) | (Kick, "kick.com", v) | (YouTube, "youtu.be", v) => {
+                    v.into()
+                }
+                (YouTube, "youtube.com" | "m.youtube.com", "live" | "embed") => path.next()?.into(),
+                (YouTube, "youtube.com" | "m.youtube.com", "watch" | "live_chat") => {
+                    u.query_pairs().find(|(k, _)| k == "v")?.1.into_owned()
+                }
+                _ => return None,
+            };
+        }
+        if self != YouTube {
+            name.make_ascii_lowercase()
+        }
+        (!name.is_empty()
+            && name.len() <= 50
+            && (self != YouTube || name.len() == 11)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || (self != Twitch && b == b'-')))
+        .then_some(name)
+    }
+}
+#[derive(Clone, Default)]
+pub struct Login {
+    pub token: String,
+    pub name: String,
+}
+#[derive(Default)]
+pub struct Line {
+    pub name: String,
+    pub text: String,
+    pub color: u32,
+    pub icons: HashMap<String, String>,
+    pub id: String,
+}
+impl Line {
+    pub fn note(t: &str) -> Self {
+        Self {
+            text: t.into(),
+            ..Default::default()
+        }
+    }
+}
+pub enum Event {
+    Chat(Line),
+    Status(String),
+    Emotes(HashMap<String, String>),
+    Remove(String),
+    Clear(String),
+}
+pub struct Session {
+    pub site: Site,
+    pub room: String,
+    pub login: Login,
+    pub tx: SyncSender<Event>,
+    pub rx: Receiver<String>,
+}
+impl Session {
+    fn emit(&self, e: Event) -> Result<()> {
+        self.tx.send(e).map_err(|_| "Closed")
+    }
+    fn status(&self, msg: &str) -> Result<()> {
+        self.emit(Event::Status(msg.into()))
+    }
+    fn outgoing(&self) -> Result<Option<String>> {
+        match self.rx.try_recv() {
+            Ok(t) if !t.is_empty() && !t.contains(['\r', '\n', '\0']) => Ok(Some(t)),
+            Ok(_) | Err(TryRecvError::Empty) => Ok(None),
+            Err(_) => Err("Closed"),
+        }
+    }
+    pub fn run(self) {
+        let mut backoff = 2;
+        loop {
+            let start = Instant::now();
+            let result = match self.site {
+                Twitch => self.twitch(),
+                Kick => self.kick(),
+                YouTube => self.youtube(),
+            };
+            if let Err(e) = result {
+                if e == "Closed" || self.status(e).is_err() {
+                    break;
+                }
+                if e.contains("Setup") || e.contains("ended") || e.contains("Sign in") {
+                    break;
+                }
+            }
+            if start.elapsed().as_secs() > 45 {
+                backoff = 2
+            }
+            match self.rx.recv_timeout(Duration::from_secs(backoff)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(_) => {
+                    let _ = self.emit(Event::Chat(Line::note(
+                        "Disconnected. Message was not sent.",
+                    )));
+                }
+                _ => {}
+            }
+            backoff = (backoff * 2).min(60);
+        }
+    }
+    fn twitch(&self) -> Result<()> {
+        self.status("Connecting…")?;
+        let (mut ws, _) = tungstenite::connect("wss://irc-ws.chat.twitch.tv:443")
+            .map_err(|_| "Twitch connection failed • retrying")?;
+        if let MaybeTlsStream::NativeTls(t) = ws.get_mut() {
+            t.get_ref()
+                .set_read_timeout(Some(Duration::from_millis(250)))
+                .ok();
+            t.get_ref()
+                .set_write_timeout(Some(Duration::from_secs(8)))
+                .ok();
+        }
+        let err = "Disconnected • reconnecting";
+        let mut send = |line: String| ws.send(Message::text(line)).map_err(|_| err);
+        send("CAP REQ :twitch.tv/tags twitch.tv/commands".into())?;
+        if self.login.token.is_empty() {
+            send("NICK justinfan456872".into())?
+        } else {
+            send(format!("PASS oauth:{}", self.login.token))?;
+            send(format!("NICK {}", self.login.name))?
+        }
+        send(format!("JOIN #{}", self.room))?;
+        let mut loaded = false;
+        let mut seen = Instant::now();
+        let mut validated = Instant::now();
+        loop {
+            if validated.elapsed().as_secs() >= 3500 && !self.login.token.is_empty() {
+                crate::auth::validate(&self.login.token)?;
+                validated = Instant::now()
+            }
+            if seen.elapsed().as_secs() > 390 || (!loaded && seen.elapsed().as_secs() > 30) {
+                return Err(err);
+            }
+            if let Some(msg) = self.outgoing()? {
+                if !self.login.token.is_empty() {
+                    ws.send(Message::text(format!("PRIVMSG #{} :{msg}", self.room)))
+                        .map_err(|_| "Send failed • reconnecting")?;
+                    self.emit(Event::Chat(Line {
+                        name: format!("{} · local", self.login.name),
+                        text: msg,
+                        ..Default::default()
+                    }))?;
+                }
+            }
+            let frame = match ws.read() {
+                Ok(f) => f,
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
+                _ => return Err(err),
+            };
+            seen = Instant::now();
+            if frame.is_close() {
+                return Err(err);
+            }
+            if !frame.is_text() {
+                continue;
+            }
+            for raw in frame.to_text().unwrap_or("").lines() {
+                if raw.starts_with("PING") {
+                    ws.send(Message::text(raw.replacen("PING", "PONG", 1)))
+                        .map_err(|_| err)?;
+                    continue;
+                }
+                let (tags, rest) = raw
+                    .strip_prefix('@')
+                    .and_then(|x| x.split_once(' '))
+                    .unwrap_or(("", raw));
+                let mut fields = rest.split_whitespace();
+                let prefix = fields.next().unwrap_or_default();
+                let cmd = fields.next().unwrap_or_default();
+                let body = rest.split_once(" :").map(|p| p.1).unwrap_or_default();
+                match cmd {
+                    "ROOMSTATE" | "PRIVMSG" if !loaded => {
+                        loaded = true;
+                        self.status("Connected")?;
+                        let id = tag(tags, "room-id").to_owned();
+                        let tx = self.tx.clone();
+                        thread::spawn(move || crate::emotes::catalog(&id, tx));
+                    }
+                    "RECONNECT" => return Err(err),
+                    "NOTICE" => {
+                        self.emit(Event::Chat(Line::note(body)))?;
+                        if body.contains("authentication failed") {
+                            return Err("Sign in again");
+                        }
+                    }
+                    "CLEARMSG" => self.emit(Event::Remove(tag(tags, "target-msg-id").into()))?,
+                    "CLEARCHAT" => self.emit(Event::Clear(body.into()))?,
+                    _ => {}
+                }
+                if cmd == "PRIVMSG" {
+                    self.emit(Event::Chat(parse_line(tags, prefix, body)))?
+                }
+            }
+        }
+    }
+    fn kick(&self) -> Result<()> {
+        let info = get(&format!("https://kick.com/api/v2/channels/{}", self.room))?;
+        let id = info["id"].as_u64().ok_or("Kick channel unavailable")?;
+        let owner = info["user_id"].as_u64().unwrap_or(0);
+        drop(info);
+        let mut recent = VecDeque::<String>::new();
+        loop {
+            let v = get(&format!("https://kick.com/api/v2/channels/{id}/messages"))?;
+            let list = v["data"]["messages"]
+                .as_array()
+                .ok_or("Kick feed unavailable")?;
+            self.status("Recent chat • polling")?;
+            for m in list.iter().rev() {
+                let key = s(&m["id"]).to_owned();
+                if key.is_empty() || recent.contains(&key) {
+                    continue;
+                }
+                recent.push_back(key.clone());
+                if recent.len() > 200 {
+                    recent.pop_front();
+                }
+                let mut line = Line {
+                    name: s(&m["sender"]["username"]).into(),
+                    id: key,
+                    color: color(s(&m["sender"]["identity"]["color"])),
+                    ..Default::default()
+                };
+                for (i, part) in s(&m["content"]).split("[emote:").enumerate() {
+                    if i > 0
+                        && let Some((em, tail)) = part.split_once(']')
+                        && let Some((id, name)) = em.split_once(':')
+                        && id.parse::<u64>().is_ok()
+                    {
+                        line.icons.insert(
+                            name.into(),
+                            format!("https://files.kick.com/emotes/{id}/fullsize"),
+                        );
+                        line.text.push_str(&format!(" {name} {tail}"));
+                        continue;
+                    }
+                    line.text.push_str(part);
+                }
+                self.emit(Event::Chat(line))?;
+            }
+            self.wait(3000, |t| {
+                self.post(
+                    "https://api.kick.com/public/v1/chat",
+                    json!({"broadcaster_user_id":owner,"content":t,"type":"user"}),
+                )
+            })?;
+        }
+    }
+    fn post(&self, url: &str, body: Value) -> bool {
+        !self.login.token.is_empty()
+            && HTTP
+                .post(url)
+                .header("Authorization", format!("Bearer {}", self.login.token))
+                .send_json(body)
+                .is_ok()
+    }
+    fn wait(&self, ms: u64, mut post: impl FnMut(String) -> bool) -> Result<()> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            match self
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(t) => {
+                    if !post(t) {
+                        self.emit(Event::Chat(Line::note(
+                            "Message failed. Check sign-in and channel permissions.",
+                        )))?
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("Closed"),
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+    fn youtube(&self) -> Result<()> {
+        let key = crate::auth::setting("YOUTUBE_API_KEY");
+        let api = |path: &str, params: &[(&str, &str)]| -> Result<Value> {
+            let mut req = HTTP.get(format!("https://youtube.googleapis.com/youtube/v3/{path}"));
+            if !self.login.token.is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", self.login.token));
+            } else if !key.is_empty() {
+                req = req.header("X-Goog-Api-Key", &key)
+            } else {
+                return Err("Setup required • Accounts → API settings");
+            }
+            for (k, v) in params {
+                req = req.query(*k, *v);
+            }
+            req.call()
+                .map_err(|_| "YouTube request failed • check quota or login")?
+                .body_mut()
+                .read_json()
+                .map_err(|_| "Invalid YouTube response")
+        };
+        let v = api(
+            "videos",
+            &[("part", "liveStreamingDetails"), ("id", &self.room)],
+        )?;
+        let id = v["items"][0]["liveStreamingDetails"]["activeLiveChatId"]
+            .as_str()
+            .ok_or("Live chat unavailable or ended")?;
+        let mut page = String::new();
+        loop {
+            let mut args = vec![("part", "snippet,authorDetails"), ("liveChatId", id)];
+            if !page.is_empty() {
+                args.push(("pageToken", &page))
+            }
+            let data = api("liveChat/messages", &args)?;
+            self.status("Connected • YouTube API")?;
+            for m in data["items"].as_array().into_iter().flatten() {
+                if let Some(t) = m["snippet"]["displayMessage"].as_str() {
+                    self.emit(Event::Chat(Line {
+                        name: s(&m["authorDetails"]["displayName"]).into(),
+                        text: t.into(),
+                        id: s(&m["id"]).into(),
+                        ..Default::default()
+                    }))?
+                }
+            }
+            page = data["nextPageToken"]
+                .as_str()
+                .ok_or("Broadcast ended")?
+                .into();
+            self.wait(data["pollingIntervalMillis"].as_u64().unwrap_or(5000).max(5000),|t|self.post("https://youtube.googleapis.com/youtube/v3/liveChat/messages?part=snippet",json!({"snippet":{"liveChatId":id,"type":"textMessageEvent","textMessageDetails":{"messageText":t}}})))?;
+        }
+    }
+}
+fn tag<'a>(tags: &'a str, k: &str) -> &'a str {
+    tags.split(';')
+        .filter_map(|x| x.split_once('='))
+        .find(|p| p.0 == k)
+        .map(|p| p.1)
+        .unwrap_or("")
+}
+fn color(c: &str) -> u32 {
+    u32::from_str_radix(c.trim_start_matches('#'), 16).unwrap_or(0)
+}
+fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
+    let mut name = tag(tags, "display-name").to_string();
+    if name.is_empty() {
+        name = prefix
+            .trim_start_matches(':')
+            .split('!')
+            .next()
+            .unwrap_or("")
+            .into()
+    }
+    let mut l = Line {
+        name,
+        text: text.to_owned(),
+        color: color(tag(tags, "color")),
+        id: tag(tags, "id").into(),
+        ..Default::default()
+    };
+    for group in tag(tags, "emotes").split('/') {
+        if let Some((id, ranges)) = group.split_once(':')
+            && let Some((a, b)) = ranges.split(',').next().and_then(|r| r.split_once('-'))
+            && let (Ok(start), Ok(end)) = (a.parse::<usize>(), b.parse::<usize>())
+            && start <= end
+            && end < 4096
+        {
+            let word: String = text.chars().skip(start).take(end - start + 1).collect();
+            l.icons.insert(
+                word,
+                format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/1.0"),
+            );
+        }
+    }
+    l
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(
+            Twitch.parse("https://twitch.tv/Example?x").as_deref(),
+            Some("example")
+        );
+        assert!(Twitch.parse("ok\r\nJOIN #abc").is_none());
+        assert_eq!(
+            YouTube.parse("https://youtu.be/Z123456789_?t=1").unwrap(),
+            "Z123456789_"
+        );
+        assert!(Kick.parse("../x").is_none());
+    }
+    #[test]
+    fn emoji() {
+        let l = parse_line(
+            "display-name=Bob;emotes=25:2-6/12:8-9;color=#FF1122",
+            "",
+            "😅 Kappa hi",
+        );
+        assert_eq!(l.color, 0xff1122);
+        assert!(l.icons["Kappa"].contains("/25/"));
+        assert_eq!(l.icons.len(), 2);
+    }
+}

@@ -1,0 +1,34 @@
+# Rusterino
+
+A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GDI directly. There is no embedded browser, video player or background service.
+
+## Start
+
+Download the Windows artifact from [Actions](https://github.com/FahadArfin/Rusterino/actions), extract both ZIP layers and run rusterino.exe. The binary is unsigned. Choose Twitch or Kick, type a channel name and press Enter. For YouTube choose YouTube and paste a live watch URL after configuring the API. Join more channels for separate tabs. Close a tab with ×.
+
+- Ctrl+T or Ctrl+L focuses the channel box. Ctrl+Tab switches tabs. Ctrl+W closes a tab.
+- Ctrl+wheel or Ctrl+plus/minus adjusts chat text and emotes. Ctrl+0 or clicking the percentage resets zoom.
+- Scroll or use Page Up to pause. End returns to live chat. Enter in the lower field sends a signed-in message.
+- Ordinary launches remember channel names and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. No messages or login tokens are saved.
+
+## Accounts
+
+Choose **Accounts → API settings** to create and edit %LOCALAPPDATA%\Rusterino\providers.json. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use Accounts to sign in or reconnect. Tokens last for this process only and may expire. Sign out clears the local session. Revoke grants on the provider website if needed.
+
+| Service | Setup |
+| --- | --- |
+| Twitch | Guest viewing works immediately. Register a **public** client in the [Twitch console](https://dev.twitch.tv/console/apps). Use http://localhost if registration requires a redirect. Set TWITCH_CLIENT_ID. Select Sign in to Twitch and approve the [device flow](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/) for chat:read and chat:edit in your browser. There is no Twitch client secret. |
+| Kick | Guest viewing uses an unofficial recent-message endpoint, polled every three seconds. Fast chats may skip messages. For sending, register your own [Kick app](https://kick.com/settings/developer) with redirect http://127.0.0.1:43897/callback. Set KICK_CLIENT_ID and KICK_CLIENT_SECRET. [OAuth with PKCE](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/generating-tokens-oauth2-flow.md) requests chat:write. Never distribute the app secret. |
+| YouTube | Enable YouTube Data API v3 in [Google Cloud](https://console.cloud.google.com/apis/credentials). Set YOUTUBE_API_KEY for public viewing or use a Desktop OAuth client with YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. Add your account as a test user if required. Login requests youtube.force-ssl for chat posting. The [loopback callback](https://developers.google.com/identity/protocols/oauth2/native-app) uses a random local port. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes quota and respects the server interval. |
+
+Signing in or reconnecting restarts the relevant feeds and clears their in-memory history. Twitch shows outgoing local echoes without server delivery confirmation. This prototype has been exercised with guest Twitch and Kick. OAuth, sending and the YouTube API still need account-backed validation.
+
+## Design and limits
+
+[Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed the provider choices. [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names, and colors. Twitch channels also load global and channel 7TV, BetterTTV and FrankerFaceZ catalogs. Images are fetched on demand. Kick native emote markers are supported. Animated files display a still frame. No zero-width stacking, animated playback, badge parity, moderation tools, video or side-by-side splits yet. Guest services can change without notice.
+
+The app limits history to 350 messages per tab, eight tabs, 192 cached images and bounded worker queues. Working set varies with resolution, channel activity and emotes. A sub-50 MB target is a measurement goal, not a hard cap.
+
+## Build
+
+On Windows with Visual Studio C++ Build Tools and rustup, run `cargo test --locked` then `cargo build --locked --release`. Run `target\release\rusterino.exe --self-test` for a short native window smoke test. The optional `cargo test --release live -- --ignored --nocapture` requires active public chats and internet access. The GitHub-hosted Windows runner builds, tests, launches and packages every push.
