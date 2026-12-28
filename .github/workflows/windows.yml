@@ -7,6 +7,9 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTERINO_BUILD: ${{ github.run_number }}
+      # Public OAuth identifiers only. Never ship a provider secret.
+      RUSTERINO_TWITCH_CLIENT_ID: ${{ vars.RUSTERINO_TWITCH_CLIENT_ID }}
+      RUSTERINO_YOUTUBE_CLIENT_ID: ${{ vars.RUSTERINO_YOUTUBE_CLIENT_ID }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

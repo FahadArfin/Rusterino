@@ -41,12 +41,23 @@ pub fn setting(key: &str) -> String {
                 serde_json::from_slice(&fs::read(dir().join("providers.json")).ok()?).ok()?;
             Some(s(&v[key]).trim().to_owned())
         })
-        .unwrap_or_default()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| match key {
+            "TWITCH_CLIENT_ID" => option_env!("RUSTERINO_TWITCH_CLIENT_ID")
+                .unwrap_or_default()
+                .trim()
+                .into(),
+            "YOUTUBE_CLIENT_ID" => option_env!("RUSTERINO_YOUTUBE_CLIENT_ID")
+                .unwrap_or_default()
+                .trim()
+                .into(),
+            _ => String::new(),
+        })
 }
-fn open(uri: &str) {
+fn open(uri: &str) -> Result<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     let url = uri.encode_utf16().chain([0]).collect::<Vec<_>>();
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -54,7 +65,12 @@ fn open(uri: &str) {
             std::ptr::null(),
             std::ptr::null(),
             1,
-        );
+        ) as isize
+    };
+    if result <= 32 {
+        Err("Couldn't open your browser. Check Windows default apps.")
+    } else {
+        Ok(())
     }
 }
 pub fn validate(token: &str) -> Result<String> {
@@ -73,13 +89,17 @@ pub fn validate(token: &str) -> Result<String> {
     v["login"].as_str().map(String::from).ok_or(err)
 }
 pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
-    let setup = "Open API settings and add your app credentials first.";
+    let setup = match site {
+        Site::Twitch => "Twitch sign-in needs a public client ID in API settings.",
+        Site::Kick => "Kick sign-in needs a client ID and secret in API settings.",
+        Site::YouTube => "YouTube sign-in needs a Desktop client ID in API settings.",
+    };
     let fail = "Authorization failed. Check app settings and try again.";
     let id = setting(&format!("{site:?}_CLIENT_ID").to_uppercase());
     if id.is_empty() {
         return Err(setup);
     }
-    if site == Site::Twitch {
+    if site == Site::Twitch && setting("TWITCH_DEVICE_FLOW") == "1" {
         let scopes = "chat:read chat:edit";
         let v: Value = HTTP
             .post("https://id.twitch.tv/oauth2/device")
@@ -95,7 +115,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
             return Err(fail);
         }
         notice(format!("Twitch activation code   {}", s(&v["user_code"])));
-        open(uri);
+        open(uri)?;
         let start = Instant::now();
         let mut interval = v["interval"].as_u64().unwrap_or(5).max(5);
         while start.elapsed().as_secs() < v["expires_in"].as_u64().unwrap_or(300) {
@@ -126,53 +146,56 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
         }
         return Err("Activation expired");
     }
-    let kick = site == Site::Kick;
     let secret = setting(&format!("{site:?}_CLIENT_SECRET").to_uppercase());
-    if secret.is_empty() {
+    if site == Site::Kick && secret.is_empty() {
         return Err(setup);
     }
-    let listener = TcpListener::bind(("127.0.0.1", if kick { 43897 } else { 0 }))
-        .map_err(|_| "Callback port unavailable")?;
+    let listener = TcpListener::bind((
+        "127.0.0.1",
+        match site {
+            Site::Twitch => 43896,
+            Site::Kick => 43897,
+            Site::YouTube => 0,
+        },
+    ))
+    .map_err(|_| "Callback port unavailable")?;
     listener.set_nonblocking(true).map_err(|_| fail)?;
-    let redirect = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr().map_err(|_| fail)?.port()
-    );
+    let redirect = redirect_uri(site, listener.local_addr().map_err(|_| fail)?.port());
     let mut random = [0; 64];
     getrandom::fill(&mut random).map_err(|_| fail)?;
     let state = URL_SAFE_NO_PAD.encode(&random[..32]);
     let verifier = URL_SAFE_NO_PAD.encode(&random[32..]);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
-    let (endpoint, token_url, scope) = if kick {
-        (
-            "https://id.kick.com/oauth/authorize",
-            "https://id.kick.com/oauth/token",
-            "chat:write user:read",
-        )
-    } else {
-        (
-            "https://accounts.google.com/o/oauth2/v2/auth",
-            "https://oauth2.googleapis.com/token",
-            "https://www.googleapis.com/auth/youtube.force-ssl",
-        )
-    };
-    let mut url = url::Url::parse(endpoint).unwrap();
-    url.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("scope", scope),
-        ("client_id", &id),
-        ("redirect_uri", &redirect),
-        ("state", &state),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-    ]);
-    if !kick {
-        url.query_pairs_mut()
-            .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent");
-    }
+    let url = authorization_url(site, &id, &redirect, &state, &challenge);
     notice(format!("Complete {site:?} sign-in in your browser"));
-    open(url.as_str());
+    open(url.as_str())?;
+    let code = receive_callback(listener, &state)?;
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", id.as_str()),
+        ("code", code.as_str()),
+        ("redirect_uri", redirect.as_str()),
+        ("code_verifier", verifier.as_str()),
+    ];
+    if site != Site::Twitch && !secret.is_empty() {
+        form.push(("client_secret", secret.as_str()));
+    }
+    let res: Value = HTTP
+        .post(token_endpoint(site))
+        .send_form(form)
+        .map_err(|_| fail)?
+        .body_mut()
+        .read_json()
+        .map_err(|_| fail)?;
+    if site == Site::Twitch {
+        let name = validate(res["access_token"].as_str().ok_or(fail)?)?;
+        return credentials(&res, &id, name, "");
+    }
+    let mut login = credentials(&res, &id, format!("{site:?} user"), "")?;
+    resolve_handle(site, &mut login);
+    Ok(login)
+}
+fn receive_callback(listener: TcpListener, state: &str) -> Result<String> {
     let start = Instant::now();
     while start.elapsed().as_secs() < 180 {
         let Ok((mut socket, _)) = listener.accept() else {
@@ -181,42 +204,26 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
         };
         socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
         let mut buf = [0; 8192];
-        let n = socket.read(&mut buf).unwrap_or(0);
-        let request = String::from_utf8_lossy(&buf[..n]);
-        let Some(path) = request
-            .strip_prefix("GET ")
-            .and_then(|r| r.split_whitespace().next())
-        else {
-            continue;
-        };
-        let Some(query) = path.strip_prefix("/callback?") else {
-            continue;
-        };
-        let params = url::form_urlencoded::parse(query.as_bytes())
-            .collect::<std::collections::HashMap<_, _>>();
-        if params.get("state").map(|s| s.as_ref()) != Some(&state) {
-            continue;
+        let mut n = 0;
+        while n < buf.len() {
+            match socket.read(&mut buf[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => n += count,
+            }
+            if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
         }
-        let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to Rusterino to check authorization.");
+        let request = String::from_utf8_lossy(&buf[..n]);
+        let Some(result) = callback(&request, state) else {
+            let _ = socket.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid sign-in request.",
+            );
+            continue;
+        };
+        let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to Rusterino to check sign-in. You can close this tab.");
         drop(socket);
-        let code = params.get("code").ok_or(fail)?;
-        let res: Value = HTTP
-            .post(token_url)
-            .send_form([
-                ("grant_type", "authorization_code"),
-                ("client_id", &id),
-                ("client_secret", &secret),
-                ("code", code),
-                ("redirect_uri", &redirect),
-                ("code_verifier", &verifier),
-            ])
-            .map_err(|_| fail)?
-            .body_mut()
-            .read_json()
-            .map_err(|_| fail)?;
-        let mut login = credentials(&res, &id, format!("{site:?} user"), "")?;
-        resolve_handle(site, &mut login);
-        return Ok(login);
+        return result;
     }
     Err("Login timed out")
 }
@@ -373,18 +380,14 @@ pub fn restore(site: Site, old: Option<Login>) -> Result<Login> {
     if l.refresh.is_empty() {
         return Err("Session expired • sign in again");
     }
-    let endpoint = match site {
-        Site::Twitch => "https://id.twitch.tv/oauth2/token",
-        Site::Kick => "https://id.kick.com/oauth/token",
-        Site::YouTube => "https://oauth2.googleapis.com/token",
-    };
+    let endpoint = token_endpoint(site);
     let secret = setting(&format!("{site:?}_CLIENT_SECRET").to_uppercase());
     let mut form = vec![
         ("grant_type", "refresh_token"),
         ("client_id", &id),
         ("refresh_token", &l.refresh),
     ];
-    if site != Site::Twitch {
+    if site != Site::Twitch && !secret.is_empty() {
         form.push(("client_secret", &secret))
     }
     let data: Value = HTTP
@@ -425,4 +428,157 @@ fn rotated_tokens() {
             .refresh,
         "rotated"
     );
+}
+
+fn redirect_uri(site: Site, port: u16) -> String {
+    let host = if site == Site::Twitch {
+        "localhost"
+    } else {
+        "127.0.0.1"
+    };
+    format!("http://{host}:{port}/callback")
+}
+fn token_endpoint(site: Site) -> &'static str {
+    match site {
+        Site::Twitch => "https://id.twitch.tv/oauth2/token",
+        Site::Kick => "https://id.kick.com/oauth/token",
+        Site::YouTube => "https://oauth2.googleapis.com/token",
+    }
+}
+fn authorization_url(
+    site: Site,
+    id: &str,
+    redirect: &str,
+    state: &str,
+    challenge: &str,
+) -> url::Url {
+    let (endpoint, scope) = match site {
+        Site::Twitch => (
+            "https://id.twitch.tv/oauth2/authorize",
+            "chat:read chat:edit",
+        ),
+        Site::Kick => (
+            "https://id.kick.com/oauth/authorize",
+            "chat:write user:read",
+        ),
+        Site::YouTube => (
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+        ),
+    };
+    let mut url = url::Url::parse(endpoint).unwrap();
+    url.query_pairs_mut().extend_pairs([
+        ("response_type", "code"),
+        ("scope", scope),
+        ("client_id", id),
+        ("redirect_uri", redirect),
+        ("state", state),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+    ]);
+    if site == Site::YouTube {
+        url.query_pairs_mut()
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent");
+    }
+    url
+}
+
+fn callback(request: &str, state: &str) -> Option<Result<String>> {
+    let path = request
+        .lines()
+        .next()?
+        .strip_prefix("GET ")?
+        .split_whitespace()
+        .next()?;
+    let query = path.strip_prefix("/callback?")?;
+    let params =
+        url::form_urlencoded::parse(query.as_bytes()).collect::<std::collections::HashMap<_, _>>();
+    if params.get("state")? != state {
+        return None;
+    }
+    if params.contains_key("error") {
+        return Some(Err("Sign-in declined or cancelled"));
+    }
+    Some(
+        params
+            .get("code")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .ok_or("No authorization code received"),
+    )
+}
+
+#[test]
+fn browser_sign_in_routes() {
+    for (site, host, port, redirect) in [
+        (
+            Site::Twitch,
+            "id.twitch.tv",
+            43896,
+            "http://localhost:43896/callback",
+        ),
+        (
+            Site::Kick,
+            "id.kick.com",
+            43897,
+            "http://127.0.0.1:43897/callback",
+        ),
+        (
+            Site::YouTube,
+            "accounts.google.com",
+            50441,
+            "http://127.0.0.1:50441/callback",
+        ),
+    ] {
+        assert_eq!(redirect_uri(site, port), redirect);
+        let url = authorization_url(site, "fixture", redirect, "nonce", "challenge");
+        assert_eq!(url.host_str(), Some(host));
+        let q = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(q["redirect_uri"], redirect);
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["state"], "nonce");
+        assert!(!q.contains_key("client_secret") && !q.contains_key("code_verifier"));
+    }
+}
+#[test]
+fn callback_checks_state_and_decodes_code() {
+    assert_eq!(
+        callback("GET /callback?state=a&code=x%2By HTTP/1.1", "a"),
+        Some(Ok("x+y".into()))
+    );
+    assert!(callback("GET /callback?state=b&code=x HTTP/1.1", "a").is_none());
+    assert!(callback("GET /other?state=a&code=x HTTP/1.1", "a").is_none());
+    assert!(
+        callback("GET /callback?state=a&error=access_denied HTTP/1.1", "a")
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[test]
+fn browser_loopback_ignores_unrelated_requests() {
+    use std::net::TcpStream;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || receive_callback(listener, "fixture"));
+    for (state, status) in [("other", "400"), ("fixture", "200")] {
+        let mut socket = TcpStream::connect(addr).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /callback?state={state}&code=sample HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+        assert!(!response.contains("sample"));
+    }
+    assert_eq!(worker.join().unwrap(), Ok("sample".into()));
 }

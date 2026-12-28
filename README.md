@@ -58,15 +58,40 @@ Users of 0.1 need to download once and sign in again. Their saved tabs and zoom 
 
 ## Accounts
 
-Open **Sign in** or **Accounts** in the title bar and choose **API settings** to edit `%LOCALAPPDATA%\Rusterino\providers.json`. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use the same menu to sign in or reconnect.
+Open **Sign in** or **Accounts** and choose a provider. When that service is configured, Rusterino opens its official consent page in your default browser. Approve access and return to Rusterino. A regular browser login alone does not link your account.
+
+If the app says a client ID is missing, that service has not been configured for this release. To use your own developer registration, choose **API settings** and save the corresponding values in `%LOCALAPPDATA%\Rusterino\providers.json`. Environment variables override local settings, which override bundled public IDs. Do not enter account passwords. Keep this plaintext file private.
+
 
 Rusterino stores access and refresh tokens separately using Windows DPAPI for this user on this PC. The app attempts to renew expiring sessions. Revoked grants, provider policies, or a changed client ID may require signing in again. Signing out removes the saved login. Revoke grants on the provider website if needed.
 
 | Service | Setup |
 | --- | --- |
-| Twitch | Guest viewing works immediately. Register a **public** client in the [Twitch console](https://dev.twitch.tv/console/apps). Use http://localhost if registration requires a redirect. Set TWITCH_CLIENT_ID. Select Sign in to Twitch and approve the [device flow](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/) for chat:read and chat:edit in your browser. There is no Twitch client secret. |
-| Kick | Guest viewing uses an unofficial recent-message endpoint, polled every three seconds. Fast chats may skip messages. For sending, register your own [Kick app](https://kick.com/settings/developer) with redirect http://127.0.0.1:43897/callback. Set KICK_CLIENT_ID and KICK_CLIENT_SECRET. [OAuth with PKCE](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/generating-tokens-oauth2-flow.md) requests chat:write and user:read. Existing Kick users can sign out and back in to enable personal highlights. Never distribute the app secret. |
-| YouTube | Enable YouTube Data API v3 in [Google Cloud](https://console.cloud.google.com/apis/credentials). Set YOUTUBE_API_KEY for public viewing or use a Desktop OAuth client with YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. Add your account as a test user if required. Login requests youtube.force-ssl for chat posting. The [loopback callback](https://developers.google.com/identity/protocols/oauth2/native-app) uses a random local port. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes quota and respects the server interval. |
+| Twitch | Guest viewing works immediately. For sign-in use a public OAuth client with `TWITCH_CLIENT_ID`. Older registrations can use device activation with `"TWITCH_DEVICE_FLOW": "1"` in API settings. |
+| Kick | Guest viewing polls recent messages every three seconds and can miss messages. Local sign-in uses `KICK_CLIENT_ID` and `KICK_CLIENT_SECRET`. |
+| YouTube | Guest viewing requires `YOUTUBE_API_KEY`. For sign-in use a Desktop OAuth client with `YOUTUBE_CLIENT_ID`. If your client requires a secret, set `YOUTUBE_CLIENT_SECRET` locally. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes project quota. |
+
+### Registering Rusterino
+
+**Twitch**
+
+1. Verify your email and enable two-factor authentication. Open [Twitch Applications](https://dev.twitch.tv/console/apps) and choose **Register Your Application**.
+2. Enter a unique name, select the relevant category and choose **Public**. Add `http://localhost:43896/callback` under **OAuth Redirect URLs**. Click **Add**, complete the verification and choose **Create**.
+3. Choose **Manage** and copy the public **Client ID**. Rusterino uses [authorization code with PKCE](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#pkce-enhanced-authorization-code-grant-flow) for `chat:read` and `chat:edit`. No client secret is required.
+
+**YouTube**
+
+1. Create or select a [Google Cloud project](https://console.cloud.google.com/) and enable [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com).
+2. Configure [Google Auth Platform](https://console.cloud.google.com/auth/overview) branding and audience. For personal testing choose External and add your Google account as a test user. Configure the scope `https://www.googleapis.com/auth/youtube.force-ssl` for chat posting.
+3. Under [Clients](https://console.cloud.google.com/auth/clients) choose **Create client** and **Desktop app**. Copy the public client ID. The [loopback redirect](https://developers.google.com/identity/protocols/oauth2/native-app) uses a random port. For general availability, publish the OAuth app and complete any required verification.
+
+**Kick**
+
+1. Enable two-factor authentication. In [Kick Developer settings](https://kick.com/settings/developer), create an app and use `http://127.0.0.1:43897/callback` for the redirect URL.
+2. Save the client ID and secret on your own machine only. Rusterino requests `chat:write` and `user:read`. [Kick requires a secret for exchange and refresh](https://docs.kick.com/getting-started/generating-tokens-oauth2-flow). A shared public Kick login needs a hosted token service, which this release does not include.
+
+**Public builds** — The repository owner can add `RUSTERINO_TWITCH_CLIENT_ID` and `RUSTERINO_YOUTUBE_CLIENT_ID` as [GitHub Actions repository variables](https://github.com/FahadArfin/Rusterino/settings/variables/actions). The next Windows build includes those public IDs. Never add a secret or token to either variable. Run the **Windows desktop** workflow on main to publish a fresh build after changing variables.
+
 
 Signing in or reconnecting restarts the relevant feeds and can clear chat history. Twitch shows outgoing local echoes without server delivery confirmation. This prototype has been exercised with guest Twitch and Kick. OAuth, sending and the YouTube API still need account-backed validation.
 
