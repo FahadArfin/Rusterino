@@ -36,13 +36,18 @@
     <main>
       <section class="hero wrap">
         <div class="pitch">
-          <div class="eyebrow">
-            <i></i> OPEN SOURCE &nbsp;/&nbsp; BUILT IN RUST
-          </div>
-          <h1>Live chat.<br /><span>Less clutter.</span></h1>
+          <div class="eyebrow"><i></i> LIVE CHAT &nbsp;/&nbsp; WINDOWS X64</div>
+          <h1>
+            Rusterino uses<br />
+            <span>96% less RAM</span><br />
+            than Chatterino.
+          </h1>
+          <a class="test-link" href="#memory"
+            >In our signed-in test with three live Twitch chats ↓</a
+          >
           <p>
-            Keep Twitch, Kick and YouTube chat in one lightweight Windows app.
-            Switch streams, find the right emote and slow down a busy chat.
+            Follow Twitch, Kick and YouTube chats in one open-source Windows app
+            built in Rust.
           </p>
           <a
             class="download"
@@ -66,8 +71,7 @@
             >
           </div>
           <div class="trust">
-            <a href="#verify">Check signing status and verify</a> &nbsp; ·
-            &nbsp; <a href="#memory">Live RAM test ↓</a>
+            <a href="#verify">Check signing status and verify</a>
           </div>
         </div>
         <figure>
@@ -159,34 +163,32 @@
             </div>
             <h2>Chatterino used <span>534.8 MiB more</span></h2>
             <p>
-              With the same three live channels open, Chatterino used
-              <b>26.8 times as much private RAM</b> as Rusterino in this
-              session. That’s a difference of about 561 MB.
+              Rusterino used <b>96% less private RAM</b> than Chatterino in this
+              test. That’s a difference of about 561 MB, calculated from the
+              median private working set of each main process.
             </p>
           </div>
           <article class="live-test">
             <h3>Median private working set</h3>
             <div class="live-row">
               <div class="reading">
-                <strong>Rusterino <span>0.2.20</span></strong
-                ><b>20.7 MiB</b>
+                <strong>Rusterino <span>0.2.20</span></strong> <b>20.7 MiB</b>
               </div>
-              <div class="meter" aria-hidden="true">
-                <div style="width: 3.735%"></div>
-              </div>
+              <svg class="meter" width="100%" height="18" aria-hidden="true">
+                <rect width="100%" height="18" rx="4" fill="#38383b" />
+                <rect width="3.735%" height="18" rx="4" fill="#ff832f" />
+              </svg>
               <small>22.0 MiB peak · 3 live tabs · 1 process</small>
             </div>
             <div class="live-row">
               <div class="reading">
-                <strong>Chatterino <span>2.5.6</span></strong
-                ><b>555.5 MiB</b>
+                <strong>Chatterino <span>2.5.6</span></strong> <b>555.5 MiB</b>
               </div>
-              <div class="meter" aria-hidden="true">
-                <div style="width: 100%"></div>
-              </div>
-              <small
-                >582.1 MiB peak · 3 live tabs · 1 process</small
-              >
+              <svg class="meter" width="100%" height="18" aria-hidden="true">
+                <rect width="100%" height="18" rx="4" fill="#38383b" />
+                <rect width="100%" height="18" rx="4" fill="#b9b9c2" />
+              </svg>
+              <small>582.1 MiB peak · 3 live tabs · 1 process</small>
             </div>
           </article>
           <div class="method">

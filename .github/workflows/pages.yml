@@ -22,6 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Version the stylesheet and script for this deployment
+        working-directory: site
+        run: |
+          for asset in style.css site.js; do
+            hash=$(sha256sum "$asset" | cut -c1-16)
+            sed -i "s|\"$asset\"|\"$asset?v=$hash\"|g" index.html
+            grep -Fq "\"$asset?v=$hash\"" index.html
+          done
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: site

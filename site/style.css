@@ -109,8 +109,24 @@ h2 {
   font-size: clamp(55px, 7.1vw, 96px);
   font-weight: 700;
 }
+h1 {
+  font-size: min(5.45vw, 72px);
+}
 h1 span {
-  color: #d64b0a;
+  color: #c94809;
+}
+.test-link {
+  display: inline-block;
+  margin-top: 18px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+.test-link:hover {
+  color: #b13d00;
+}
+.pitch p {
+  margin: 20px 0 26px;
 }
 p {
   font:
@@ -354,7 +370,7 @@ footer .brand {
     padding: 60px 0;
   }
   h1 {
-    font-size: clamp(47px, 12vw, 83px);
+    font-size: min(11.8vw, 79px);
   }
   p {
     max-width: 540px;
@@ -552,19 +568,8 @@ footer .brand {
   color: #ff995b;
 }
 .meter {
-  height: 18px;
-  border-radius: 4px;
-  background: #38383b;
-  overflow: hidden;
+  display: block;
   margin: 9px 0;
-}
-.meter div {
-  height: 100%;
-  background: #b9b9c2;
-  border-radius: 4px;
-}
-.live-row:first-of-type .meter div {
-  background: #ff832f;
 }
 .method,
 .earlier {
