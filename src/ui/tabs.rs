@@ -142,7 +142,7 @@ unsafe fn selected(dc: HDC, x: i32, width: i32, r: &Room, small: HFONT, detail: 
     let group = if compact { 66 } else { 83 };
     let eye = divider + if compact { 14 } else { 26 };
     let rad = if compact { 8 } else { 10 };
-    glyph::eye(dc, eye, CY, rad, INK);
+    glyph::eye(dc, eye, CY, rad, 0xff5252);
     glyph::people(dc, eye + group, CY, rad, INK);
     let gap = if compact { 11 } else { 16 };
     label(
