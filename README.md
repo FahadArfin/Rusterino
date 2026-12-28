@@ -34,6 +34,8 @@ Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embe
 
 ### Three live Twitch chats in existing sessions
 
+**Chatterino used 535.8 MiB more private RAM** (about 562 MB) in this three-minute sample. Its median was 26.8 times Rusterino’s.
+
 | Signed-in client | Tabs | Median private working set | Peak private working set |
 | --- | ---: | ---: | ---: |
 | Rusterino 0.2.20 | 3 | **20.7 MiB** | 22.0 MiB |

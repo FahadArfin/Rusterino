@@ -67,7 +67,7 @@
           </div>
           <div class="trust">
             <a href="#verify">Check signing status and verify</a> &nbsp; ·
-            &nbsp; <a href="#memory">Memory test ↓</a>
+            &nbsp; <a href="#memory">Live RAM test ↓</a>
           </div>
         </div>
         <figure>
@@ -153,122 +153,142 @@
       </section>
       <section id="memory">
         <div class="wrap bench">
-          <div>
-            <div class="eyebrow">01 &nbsp; / &nbsp; MEMORY TEST</div>
-            <h2>How much RAM does it use?</h2>
+          <div class="live-summary">
+            <div class="eyebrow">
+              01 &nbsp; / &nbsp; SIGNED IN · THREE LIVE TWITCH CHATS
+            </div>
+            <h2>Chatterino used <span>535.8 MiB more</span></h2>
             <p>
-              We sampled memory once a second on Windows 11. The latest test
-              measures two signed-in sessions with three live chats each.
-              Earlier tests below used different setups.
+              With the same three live channels open, Chatterino used
+              <b>26.8 times as much private RAM</b> as Rusterino in this
+              session. That’s a difference of about 562 MB.
             </p>
-            <a
-              href="https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md"
-              >Method and full results ↗</a
-            >
           </div>
           <article class="live-test">
-            <div class="eyebrow">SIGNED IN &nbsp; / &nbsp; 180 SECONDS</div>
-            <h3>Three live Twitch chats</h3>
-            <div class="live-values">
-              <div>
-                <strong>Rusterino 0.2.20</strong>
-                <div class="memory-value">20.7 <span>MiB</span></div>
-                <small>22.0 MiB peak · 3 tabs · 1 process</small>
+            <h3>Median private working set</h3>
+            <div class="live-row">
+              <div class="reading">
+                <strong>Rusterino <span>0.2.20</span></strong
+                ><b>20.7 MiB</b>
               </div>
-              <div>
-                <strong>Chatterino 2.5.6</strong>
-                <div class="memory-value">556.5 <span>MiB</span></div>
-                <small>583.2 MiB peak · 6 tabs · 2 processes</small>
+              <div class="meter" aria-hidden="true">
+                <div style="width: 3.728%"></div>
               </div>
+              <small>22.0 MiB peak · 3 live tabs · 1 process</small>
             </div>
-            <p>
-              Median <b>private working set</b> across each app's processes,
-              including Chatterino's crash handler. Both apps had the same three
-              live channels. Chatterino also had three offline tabs. Active
-              tabs, session ages and settings differed.
-            </p>
-            <details>
-              <summary>Why do the other tests show different numbers?</summary>
-              <p>
-                The earlier tests measured the main process's full working set,
-                including shared memory. Using that counter here, the medians
-                were <b>53.0 MiB</b> for Rusterino and <b>615.8 MiB</b> for
-                Chatterino. The workloads also changed.
-              </p>
-            </details>
-            <a href="benchmarks/live-sessions.csv" download
-              >Download three-live-chat samples ↓</a
-            >
+            <div class="live-row">
+              <div class="reading">
+                <strong>Chatterino <span>2.5.6</span></strong
+                ><b>556.5 MiB</b>
+              </div>
+              <div class="meter" aria-hidden="true">
+                <div style="width: 100%"></div>
+              </div>
+              <small
+                >583.2 MiB peak · 3 live tabs + 3 offline · 2 processes</small
+              >
+            </div>
           </article>
-          <div class="field-test">
-            <h3>Four Twitch tabs</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Profile</th>
-                  <th>Rusterino</th>
-                  <th>Chatterino</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th>Signed in</th>
-                  <td>41.2 MiB</td>
-                  <td>327.6 MiB</td>
-                </tr>
-                <tr>
-                  <th>Guest</th>
-                  <td>41.5 MiB</td>
-                  <td>161.9 MiB</td>
-                </tr>
-              </tbody>
-            </table>
-            <small
-              >Median working set over 180 seconds. Signed-in Chatterino had a
-              three-minute head start. Settings and caches differed, so we
-              cannot isolate the effect of login.</small
-            >
-            <a href="benchmarks/four-tabs.csv" download>Four-tab samples ↓</a>
-          </div>
-          <div class="chart">
-            <h3>Fresh guest profiles</h3>
-            <div
-              class="switch"
-              role="group"
-              aria-label="Benchmark channel count"
-            >
-              <button aria-pressed="true" data-n="1">1 channel</button
-              ><button aria-pressed="false" data-n="3">3 channels</button>
+          <div class="method">
+            <p>
+              We sampled both apps every second for three minutes on Windows 11.
+              Chatterino’s total includes its crash handler. The selected chats,
+              settings and session ages differed, so results may vary.
+            </p>
+            <div>
+              <a
+                href="https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md#three-live-chats"
+                >Method and full results ↗</a
+              >
+              <a href="benchmarks/live-sessions.csv" download
+                >Download samples ↓</a
+              >
             </div>
-            <div id="bars" aria-live="polite">
-              <div data-count="1">
-                <div class="bar">
-                  <span>Rusterino 0.2.22</span><strong>36.1 MiB</strong>
-                </div>
-                <div class="track"><div style="width: 18.03%"></div></div>
-                <div class="bar">
-                  <span>Chatterino 2.5.6</span><strong>126.7 MiB</strong>
-                </div>
-                <div class="track"><div style="width: 63.34%"></div></div>
+          </div>
+          <details class="earlier">
+            <summary>Earlier tests · Guest profiles and four tabs</summary>
+            <p>
+              These tests measured the main process’s full working set,
+              including shared memory. Using that same measure for the three
+              live chats above, the medians were 53.0 MiB for Rusterino and
+              615.8 MiB for Chatterino.
+            </p>
+            <div class="old-grid">
+              <div class="field-test">
+                <h3>Four Twitch tabs</h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Profile</th>
+                      <th>Rusterino</th>
+                      <th>Chatterino</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th>Signed in</th>
+                      <td>41.2 MiB</td>
+                      <td>327.6 MiB</td>
+                    </tr>
+                    <tr>
+                      <th>Guest</th>
+                      <td>41.5 MiB</td>
+                      <td>161.9 MiB</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <small
+                  >Median working set over 180 seconds. Signed-in Chatterino had
+                  a three-minute head start. Settings and caches differed, so we
+                  cannot isolate the effect of login.</small
+                >
+                <a href="benchmarks/four-tabs.csv" download
+                  >Four-tab samples ↓</a
+                >
               </div>
-              <div data-count="3" hidden>
-                <div class="bar">
-                  <span>Rusterino 0.2.22</span><strong>38.3 MiB</strong>
+              <div class="chart">
+                <h3>Fresh guest profiles</h3>
+                <div
+                  class="switch"
+                  role="group"
+                  aria-label="Benchmark channel count"
+                >
+                  <button aria-pressed="true" data-n="1">1 channel</button
+                  ><button aria-pressed="false" data-n="3">3 channels</button>
                 </div>
-                <div class="track"><div style="width: 19.14%"></div></div>
-                <div class="bar">
-                  <span>Chatterino 2.5.6</span><strong>153.7 MiB</strong>
+                <div id="bars" aria-live="polite">
+                  <div data-count="1">
+                    <div class="bar">
+                      <span>Rusterino 0.2.22</span><strong>36.1 MiB</strong>
+                    </div>
+                    <div class="track"><div style="width: 18.03%"></div></div>
+                    <div class="bar">
+                      <span>Chatterino 2.5.6</span><strong>126.7 MiB</strong>
+                    </div>
+                    <div class="track"><div style="width: 63.34%"></div></div>
+                  </div>
+                  <div data-count="3" hidden>
+                    <div class="bar">
+                      <span>Rusterino 0.2.22</span><strong>38.3 MiB</strong>
+                    </div>
+                    <div class="track"><div style="width: 19.14%"></div></div>
+                    <div class="bar">
+                      <span>Chatterino 2.5.6</span><strong>153.7 MiB</strong>
+                    </div>
+                    <div class="track"><div style="width: 76.84%"></div></div>
+                  </div>
                 </div>
-                <div class="track"><div style="width: 76.84%"></div></div>
+                <small
+                  >Median working set · MiB · Windows 11<br />90 samples per app
+                  after a 30-second warm-up. One run per scenario. Memory varies
+                  with chat activity and emotes.</small
+                >
+                <a href="benchmarks/memory.csv" download
+                  >Download measurements ↓</a
+                >
               </div>
             </div>
-            <small
-              >Median working set · MiB · Windows 11<br />90 samples per app
-              after a 30-second warm-up. One run per scenario. Memory varies
-              with chat activity and emotes.</small
-            >
-            <a href="benchmarks/memory.csv" download>Download measurements ↓</a>
-          </div>
+          </details>
         </div>
       </section>
       <section id="guide" class="wrap guide">
