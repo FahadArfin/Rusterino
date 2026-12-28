@@ -155,17 +155,49 @@
         <div class="wrap bench">
           <div>
             <div class="eyebrow">01 &nbsp; / &nbsp; MEMORY TEST</div>
-            <h2>How much RAM<br />does it use?</h2>
+            <h2>How much RAM does it use?</h2>
             <p>
-              Two Windows apps, the same Twitch channels. We measured each main
-              process once a second for 90 seconds after a 30-second warm-up.
+              We measured main-process memory once a second on Windows 11. The
+              four-tab test compares signed-in sessions with fresh guest windows
+              on the same live channels.
             </p>
             <a
               href="https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md"
               >Method and full results ↗</a
             >
           </div>
+          <div class="field-test">
+            <h3>Four Twitch tabs</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>Profile</th>
+                  <th>Rusterino</th>
+                  <th>Chatterino</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th>Signed in</th>
+                  <td>41.2 MiB</td>
+                  <td>327.6 MiB</td>
+                </tr>
+                <tr>
+                  <th>Guest</th>
+                  <td>41.5 MiB</td>
+                  <td>161.9 MiB</td>
+                </tr>
+              </tbody>
+            </table>
+            <small
+              >Median working set over 180 seconds. Signed-in Chatterino had a
+              three-minute head start. Settings and caches differed, so we
+              cannot isolate the effect of login.</small
+            >
+            <a href="benchmarks/four-tabs.csv" download>Four-tab samples ↓</a>
+          </div>
           <div class="chart">
+            <h3>Fresh guest profiles</h3>
             <div
               class="switch"
               role="group"
@@ -197,9 +229,9 @@
               </div>
             </div>
             <small
-              >Median working set · MiB · Windows 11<br />One paired run per
-              scenario. Memory varies with chat activity, settings and
-              emotes.</small
+              >Median working set · MiB · Windows 11<br />90 samples per app
+              after a 30-second warm-up. One run per scenario. Memory varies
+              with chat activity and emotes.</small
             >
             <a href="benchmarks/memory.csv" download>Download measurements ↓</a>
           </div>

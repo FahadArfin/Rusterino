@@ -1,5 +1,7 @@
 # Rusterino and Chatterino memory test
 
+## Fresh guest profiles
+
 We measured two portable Windows chat clients using the same live Twitch channels at the same time. Each row summarizes 90 main-process samples from one run. Values are in MiB (1,048,576 bytes).
 
 | Twitch tabs | App | Median working set | Max working set | Median private bytes |
@@ -9,7 +11,7 @@ We measured two portable Windows chat clients using the same live Twitch channel
 | 3 | Rusterino | 38.3 | 41.2 | 18.2 |
 | 3 | Chatterino | 153.7 | 159.3 | 109.5 |
 
-## Test conditions
+### Test conditions
 
 - Windows 11 Pro x64, build 26300, 32 GiB installed memory. PowerShell 7.7.0. December 28, 2026.
 - [Rusterino v0.2.22](https://github.com/FahadArfin/Rusterino/releases/tag/v0.2.22) and [Chatterino v2.5.6 Portable](https://github.com/Chatterino/chatterino2/releases/tag/v2.5.6). We checked Rusterino's GitHub attestation and Chatterino's published ZIP checksum. Both were unmodified release binaries.
@@ -18,7 +20,7 @@ We measured two portable Windows chat clients using the same live Twitch channel
 - **Working set** is resident physical memory, including shared pages. **Private bytes** measure private committed memory, which can include nonresident pages. Do not add the two counters. Neither measures total system impact, helper processes or GPU allocations.
 - We discarded preliminary attempts interrupted by a window-position prompt or missing window. The script checks the window title and handle for every sample. It does not measure message delivery or guarantee identical traffic. Profiles, caching, channel activity and the clients' different feature sets affect the results. Longer sessions and signed-in use remain untested here.
 
-## Reproduce
+### Reproduce the guest test
 
 Download the versions above and [measure.ps1](site/benchmarks/measure.ps1) to the same folder. Verify the downloads first. Use PowerShell 7.4 or later on Windows. Leave both test windows open and avoid interacting with them during each run.
 
@@ -27,5 +29,26 @@ Download the versions above and [measure.ps1](site/benchmarks/measure.ps1) to th
 ```
 
 The script closes only the processes it started. Its disposable profiles remain in a new `chat-bench-*` directory under the Windows temporary folder. Compare your file with the [original 360 samples](site/benchmarks/memory.csv). Live traffic changes over time.
+
+## Four-tab comparison
+
+We also measured four processes concurrently on the same PC with the same app versions. Each had the same four Twitch tabs with the same busy live stream selected. Values are in MiB.
+
+| Profile | App | Median working set | Max working set | Median private bytes |
+| --- | --- | ---: | ---: | ---: |
+| Signed in | Rusterino | 41.2 | 43.1 | 20.9 |
+| Signed in | Chatterino | 327.6 | 389.5 | 275.1 |
+| Guest | Rusterino | 41.5 | 42.7 | 21.8 |
+| Guest | Chatterino | 161.9 | 190.3 | 118.4 |
+
+**Read this as a snapshot of real use.** The signed-in Chatterino window was already receiving chat when the other three clients launched. Its process was about 182 seconds older. The installed and portable Chatterino executables had identical SHA-256 hashes. Rusterino used the same release binary for both profiles. The guest profiles were fresh. Signed-in clients used existing settings. Window dimensions targeted 523 × 1280, with differences in window decoration and visible rows. We did not reset prior history or caches.
+
+We excluded a separate new Chatterino launch that displayed a username but failed authentication. For this comparison we checked the account indicators and live chat in the working windows. No chat was sent. We collected the same two counters as above from seconds 31 through 210 of the sampling clock. Each median uses all 180 samples for that process. Helper processes are excluded. Different uptimes, existing profiles and channel activity prevent attributing the full difference to login.
+
+### Repeat the four-tab comparison
+
+Start signed-in and guest instances of both clients. Use the same four channels and selected tab throughout. Verify that messages are arriving in all four windows. Use separate portable profiles for guests. To reduce the age difference in a new test, start the four processes together.
+
+Use Task Manager to identify each process ID. Run [sample-four.ps1](site/benchmarks/sample-four.ps1) in PowerShell and supply those IDs when prompted. This standalone sampler mirrors the timing and counters of the original test harness and leaves the windows open. Compare against the [720 original samples](site/benchmarks/four-tabs.csv). Rows with the Guest suffix are guest processes. The published data excludes account details, channel lists and message content.
 
 [Back to Rusterino](README.md)

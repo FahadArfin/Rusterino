@@ -32,6 +32,8 @@
 
 Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embedded browser or video player.
 
+### Fresh guest profiles
+
 | Twitch tabs | Rusterino | Chatterino | Lower median working set with Rusterino |
 | ---: | ---: | ---: | ---: |
 | 1 | **36.1 MiB** | 126.7 MiB | 72% |
@@ -39,7 +41,18 @@ Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embe
 
 Median main-process working set on Windows 11. We ran Rusterino **v0.2.22** and Chatterino **v2.5.6** together as guests for two minutes per scenario, sampling the last 90 seconds. These short tests exclude helper processes and don't predict long sessions. The apps have different features and history limits.
 
-[Full results and limitations](https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md) · [Raw measurements](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/memory.csv) · [Run the test](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/measure.ps1)
+[Guest results and limitations](https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md) · [Raw measurements](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/memory.csv) · [Run the test](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/measure.ps1)
+
+### Four Twitch tabs, signed in and guest
+
+| Profile | Rusterino | Chatterino |
+| --- | ---: | ---: |
+| Signed in | **41.2 MiB** | 327.6 MiB |
+| Guest | **41.5 MiB** | 161.9 MiB |
+
+Each number is the median of 180 simultaneous, once-per-second samples per app. The signed-in Chatterino session had been running about three minutes longer. Profile settings and caches also differed, so this test cannot isolate the cost of signing in.
+
+[Four-tab method and peak samples](https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md#four-tab-comparison) · [Four-tab CSV](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/benchmarks/four-tabs.csv)
 
 ## Start
 
