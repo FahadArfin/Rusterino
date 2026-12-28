@@ -1721,7 +1721,22 @@ pub unsafe fn run() {
     let testing = args.iter().any(|a| a == "--self-test");
     let instance = GetModuleHandleW(null());
     let class = wide("RusterinoDesktop");
-    let wc = WNDCLASSW {
+    // Resource 1 is also the first icon Explorer extracts from the executable.
+    // Both class icons live for the entire lifetime of this single-window app.
+    let load_icon = |cx, cy| {
+        LoadImageW(
+            instance,
+            1usize as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(cx),
+            GetSystemMetrics(cy),
+            0,
+        )
+    };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        hIcon: load_icon(SM_CXICON, SM_CYICON),
+        hIconSm: load_icon(SM_CXSMICON, SM_CYSMICON),
         style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(proc),
         hInstance: instance,
@@ -1729,7 +1744,7 @@ pub unsafe fn run() {
         lpszClassName: class.as_ptr(),
         ..Default::default()
     };
-    assert_ne!(RegisterClassW(&wc), 0);
+    assert_ne!(RegisterClassExW(&wc), 0);
     let hw = CreateWindowExW(
         0,
         class.as_ptr(),
@@ -1745,6 +1760,16 @@ pub unsafe fn run() {
         null(),
     );
     assert!(!hw.is_null());
+    for (kind, icon) in [(ICON_BIG, wc.hIcon), (ICON_SMALL, wc.hIconSm)] {
+        SendMessageW(hw, WM_SETICON, kind as usize, icon as isize);
+        if testing {
+            assert!(!icon.is_null());
+            assert_eq!(
+                SendMessageW(hw, WM_GETICON, kind as usize, 0),
+                icon as isize
+            );
+        }
+    }
     chrome::custom_frame(hw);
     if testing {
         chrome::check_frame(hw);

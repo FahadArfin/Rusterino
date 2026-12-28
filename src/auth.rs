@@ -202,7 +202,15 @@ fn receive_callback(listener: TcpListener, state: &str) -> Result<String> {
             thread::sleep(Duration::from_millis(100));
             continue;
         };
-        socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        // Windows can pass the listener's nonblocking mode to the accepted
+        // socket before the browser has finished sending its request.
+        if socket.set_nonblocking(false).is_err()
+            || socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+        {
+            continue;
+        }
         let mut buf = [0; 8192];
         let mut n = 0;
         while n < buf.len() {
@@ -570,11 +578,9 @@ fn browser_loopback_ignores_unrelated_requests() {
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        write!(
-            socket,
-            "GET /callback?state={state}&code=sample HTTP/1.1\r\nHost: {addr}\r\n\r\n"
-        )
-        .unwrap();
+        write!(socket, "GET /callback?state={state}").unwrap();
+        thread::sleep(Duration::from_millis(120));
+        write!(socket, "&code=sample HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
