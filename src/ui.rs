@@ -1745,6 +1745,10 @@ pub unsafe fn run() {
         null(),
     );
     assert!(!hw.is_null());
+    chrome::custom_frame(hw);
+    if testing {
+        chrome::check_frame(hw);
+    }
     let small = font(16, true);
     let edit = |hint: &str| {
         let e = CreateWindowExW(

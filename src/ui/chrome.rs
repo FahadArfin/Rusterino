@@ -1,5 +1,5 @@
 //! Native caption with client-drawn controls. The draggable area uses normal
-//! nonclient hit testing so Windows retains snapping and double-click handling.
+//! nonclient hit testing so Windows retains moving, sizing and snapping.
 use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -258,8 +258,70 @@ fn edge(x: i32, y: i32, width: i32, height: i32) -> Option<u32> {
     }
 }
 
+pub(super) unsafe fn custom_frame(hwnd: HWND) {
+    // Keep the system's default startup placement, then remove the caption
+    // before showing the window. Otherwise Windows can paint it over the
+    // client area during the native move loop even with WM_NCPAINT handled.
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    // WS_POPUP lets the system move a captionless top-level window.
+    SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as i32);
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        0,
+        0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
+pub(super) unsafe fn check_frame(hwnd: HWND) {
+    let mut original = RECT::default();
+    GetWindowRect(hwnd, &mut original);
+    for delta in [16, 0] {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            original.left + delta,
+            original.top + delta,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(style & WS_CAPTION, 0);
+        assert_ne!(style & WS_POPUP, 0);
+        let controls = WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+        assert_eq!(style & controls, controls);
+        let mut window = RECT::default();
+        let mut client = RECT::default();
+        GetWindowRect(hwnd, &mut window);
+        GetClientRect(hwnd, &mut client);
+        assert_eq!(client.right, window.right - window.left);
+        assert_eq!(client.bottom, window.bottom - window.top);
+        let hit = |x: i32, y: i32| {
+            let point =
+                (window.left + x) as u16 as usize | (((window.top + y) as u16 as usize) << 16);
+            SendMessageW(hwnd, WM_NCHITTEST, 0, point as isize) as u32
+        };
+        assert_eq!(hit(120, 16), HTCAPTION);
+        assert_eq!(hit(client.right - 20, 16), HTCLIENT);
+        assert_eq!(hit(1, 100), HTLEFT);
+    }
+}
+
 pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<isize> {
     match m {
+        WM_NCLBUTTONDBLCLK if w == HTCAPTION as usize => {
+            let cmd = if IsZoomed(hwnd) != 0 {
+                SC_RESTORE
+            } else {
+                SC_MAXIMIZE
+            };
+            PostMessageW(hwnd, WM_SYSCOMMAND, cmd as usize, 0);
+            return Some(0);
+        }
         WM_NCCALCSIZE | WM_NCPAINT => return Some(0),
         WM_NCACTIVATE => return Some(DefWindowProcW(hwnd, m, w, -1)),
         WM_SIZE => MAXIMIZED.set(w == SIZE_MAXIMIZED as usize),
