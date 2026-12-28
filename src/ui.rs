@@ -1165,7 +1165,7 @@ impl App {
                     .pointer
                     .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge));
                 let selected = r.reply.as_ref().is_some_and(|reply| reply.seq == l.seq);
-                if (selected || personal || over)
+                if over
                     && !l.name.is_empty()
                     && !l.name.ends_with(" · local")
                     && self.selection.anchor.is_none()
@@ -1264,22 +1264,7 @@ impl App {
             12,
             if self.picker.open { ACCENT } else { WHITE },
         );
-        // Dock the active arrow on the composer if its message scrolls away.
-        // This keeps it separate from buttons on unrelated messages.
-        if !self.picker.open
-            && let Some(reply) = self.rooms.get(self.active).and_then(|r| r.reply.as_ref())
-            && !self.reply_buttons.iter().any(|b| b.seq == reply.seq)
-        {
-            let b = replies::Button {
-                seq: reply.seq,
-                x: w - 78,
-                y: h - 67,
-                radius: 13,
-            };
-            round(dc, b.x - 13, b.y - 13, 26, 26, 7, 0x3576bd, 0x86c3ff);
-            glyph::reply(dc, b.x, b.y, 9, WHITE);
-            self.reply_buttons.push(b);
-        }
+
         if self.picker.open {
             self.draw_picker(dc, w, h);
         }
@@ -1338,15 +1323,7 @@ impl App {
             }
             return;
         }
-        if !self.picker.open
-            && self
-                .reply_buttons
-                .iter()
-                .any(|b| b.y == h - 67 && b.hit(x, y))
-        {
-            self.cancel_reply();
-            return;
-        }
+
         if y >= h - 74 {
             if x >= w - 69 {
                 if self.picker.open {

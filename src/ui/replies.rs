@@ -159,16 +159,16 @@ pub(super) unsafe fn check(
     set(a.input, "unsent");
     let dc = GetDC(a.hw);
     a.paint(dc, 640, 410);
-    assert_eq!(a.reply_buttons.len(), 1);
-    // The ordinary message immediately above the personal one only gets
-    // an arrow while the pointer is over that row.
-    let y = a.reply_buttons[0].y;
+    assert!(a.reply_buttons.is_empty());
+    let y = 410 - 79 - 16;
     a.pointer = Some((120, y - 33));
     a.paint(dc, 640, 410);
-    assert_eq!(a.reply_buttons.len(), 2);
-    a.pointer = None;
+    assert_eq!(a.reply_buttons.len(), 1);
+    let ordinary = a.reply_buttons[0].seq;
+    a.pointer = Some((120, y));
     a.paint(dc, 640, 410);
     assert_eq!(a.reply_buttons.len(), 1);
+    assert_ne!(a.reply_buttons[0].seq, ordinary);
     let b = &a.reply_buttons[0];
     let (x, y) = (b.x, b.y);
     a.click(x, y);
@@ -187,6 +187,10 @@ pub(super) unsafe fn check(
     a.paint(dc, 640, 410);
     let b = &a.reply_buttons[0];
     a.click(b.x, b.y);
+    a.pointer = None;
+    a.paint(dc, 640, 410);
+    assert!(a.reply_buttons.is_empty());
+    assert!(a.rooms[0].reply.is_some());
     a.send();
     let reply = kick.try_recv().unwrap();
     assert_eq!(reply.parent.as_deref(), Some(id));
