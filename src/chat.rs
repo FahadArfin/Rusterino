@@ -86,6 +86,8 @@ pub struct Login {
 }
 #[derive(Default)]
 pub struct Line {
+    // Only newly received viewer messages participate in live suggestions.
+    pub live: Option<(Instant, String)>,
     pub seq: u64,
     pub name: String,
     pub text: String,
@@ -269,6 +271,7 @@ impl Session {
         let owner = info["user_id"].as_u64().unwrap_or(0);
         drop(info);
         let mut recent = VecDeque::<String>::new();
+        let mut initial = true;
         loop {
             let v = get(&format!("https://kick.com/api/v2/channels/{id}/messages"))?;
             let list = v["data"]["messages"]
@@ -285,6 +288,15 @@ impl Session {
                     recent.pop_front();
                 }
                 let mut line = Line {
+                    live: (!initial && s(&m["type"]) == "message").then(|| {
+                        (
+                            Instant::now(),
+                            m["sender"]["id"]
+                                .as_u64()
+                                .map(|n| n.to_string())
+                                .unwrap_or_default(),
+                        )
+                    }),
                     name: s(&m["sender"]["username"]).into(),
                     id: key,
                     color: color(s(&m["sender"]["identity"]["color"])),
@@ -307,6 +319,7 @@ impl Session {
                 }
                 self.emit(Event::Chat(line))?;
             }
+            initial = false;
             self.wait(3000, |t| {
                 self.post(
                     "https://api.kick.com/public/v1/chat",
@@ -381,6 +394,8 @@ impl Session {
             for m in data["items"].as_array().into_iter().flatten() {
                 if let Some(t) = m["snippet"]["displayMessage"].as_str() {
                     self.emit(Event::Chat(Line {
+                        live: (!page.is_empty() && s(&m["snippet"]["type"]) == "textMessageEvent")
+                            .then(|| (Instant::now(), s(&m["authorDetails"]["channelId"]).into())),
                         name: s(&m["authorDetails"]["displayName"]).into(),
                         text: t.into(),
                         id: s(&m["id"]).into(),
@@ -417,6 +432,7 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
             .into()
     }
     let mut l = Line {
+        live: Some((Instant::now(), tag(tags, "user-id").into())),
         name,
         text: text.to_owned(),
         color: color(tag(tags, "color")),

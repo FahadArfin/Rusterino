@@ -149,7 +149,74 @@ impl Glide {
         self.pending = 0;
     }
 }
+// There is one composer per UI thread. Keep ghost text outside the native
+// EDIT buffer so Copy, Enter, drafts and history see only user-entered text.
+#[derive(Default)]
+struct Preview {
+    offered: Option<String>,
+    painted: bool,
+}
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Preview>=std::cell::RefCell::new(Preview::default());
+}
+unsafe fn offer(input: HWND, text: Option<&str>) {
+    let changed = PREVIEW.with_borrow_mut(|p| {
+        if p.offered.as_deref() == text {
+            return false;
+        }
+        p.offered = text.map(str::to_owned);
+        p.painted = false;
+        true
+    });
+    if changed {
+        InvalidateRect(input, null(), 1);
+    }
+}
+unsafe fn draw_preview(input: HWND, dc: HDC) {
+    if dc.is_null() || GetWindowTextLengthW(input) != 0 {
+        return;
+    }
+    let mut bounds = RECT::default();
+    GetClientRect(input, &mut bounds);
+    let saved = SaveDC(dc);
+    SelectObject(dc, SendMessageW(input, WM_GETFONT, 0, 0) as HFONT);
+    SetBkMode(dc, TRANSPARENT as i32);
+    PREVIEW.with_borrow_mut(|p| {
+        p.painted = false;
+        let Some(text) = &p.offered else { return };
+        let chars = wide(text);
+        let mut sz = SIZE::default();
+        if GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut sz) == 0
+            || sz.cx + 54 > bounds.right
+        {
+            return;
+        }
+        label(dc, 4, 0, sz.cx + 3, bounds.bottom, text, 0xa0a1ae, false);
+        rect(dc, sz.cx + 14, 1, 36, bounds.bottom - 2, 0x424350);
+        label(dc, sz.cx + 14, 0, 36, bounds.bottom, "Tab", 0xccced8, true);
+        p.painted = true;
+    });
+    RestoreDC(dc, saved);
+}
+unsafe extern "system" fn composer_proc(
+    input: HWND,
+    m: u32,
+    w: usize,
+    l: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    let result = DefSubclassProc(input, m, w, l);
+    if m == WM_PAINT && PREVIEW.with_borrow(|p| p.offered.is_some()) {
+        let dc = GetDC(input);
+        draw_preview(input, dc);
+        ReleaseDC(input, dc);
+    }
+    result
+}
 struct Room {
+    dismissed: Option<String>,
     sequence: u64,
     glide: Glide,
     striped: bool,
@@ -187,6 +254,7 @@ impl Room {
         Self {
             glide: Glide::default(),
             sequence: 0,
+            dismissed: None,
             striped: false,
             site,
             name,
@@ -199,6 +267,14 @@ impl Room {
             events,
             draft: String::new(),
         }
+    }
+    fn trend(&self, now: Instant) -> Option<&str> {
+        if self.offset > 0
+            || !(self.status.starts_with("Connected") || self.status.starts_with("Recent"))
+        {
+            return None;
+        }
+        crate::trend::winner(&self.lines, &self.icons, self.site, now)
     }
     fn tick(&mut self, active: bool) -> bool {
         let mut dirty = false;
@@ -292,6 +368,7 @@ enum Account {
     Done(usize, Result<Login>),
 }
 struct App {
+    next_preview: Instant,
     selection: Selection,
     history: History,
     frozen_shift: i32,
@@ -348,6 +425,8 @@ impl App {
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
+        offer(self.input, None);
+        self.next_preview = Instant::now();
         self.selection = Selection::default();
         self.history.reset();
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -412,6 +491,9 @@ impl App {
             self.join();
             return;
         };
+        if GetWindowTextLengthW(self.input) == 0 {
+            return;
+        }
         if self.logins[r.site as usize].token.is_empty() {
             self.accounts();
             return;
@@ -584,7 +666,43 @@ impl App {
             });
         }
     }
+    unsafe fn refresh_preview(&mut self, now: Instant) {
+        self.next_preview = now + std::time::Duration::from_millis(120);
+        let Some(room) = self.rooms.get_mut(self.active) else {
+            offer(self.input, None);
+            return;
+        };
+        let winner = room.trend(now);
+        let display = winner.is_some()
+            && winner != room.dismissed.as_deref()
+            && GetWindowTextLengthW(self.input) == 0;
+        offer(self.input, if display { winner } else { None });
+        if winner != room.dismissed.as_deref() {
+            room.dismissed = None
+        }
+    }
+    unsafe fn accept_preview(&mut self) -> bool {
+        if GetWindowTextLengthW(self.input) != 0 {
+            return false;
+        }
+        let Some(text) = PREVIEW.with_borrow(|p| p.offered.clone().filter(|_| p.painted)) else {
+            return false;
+        };
+        let active = self
+            .rooms
+            .get(self.active)
+            .and_then(|r| r.trend(Instant::now()));
+        offer(self.input, None);
+        if active == Some(text.as_str()) {
+            self.history.reset();
+            SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
+        }
+        true
+    }
     unsafe fn tick(&mut self) {
+        if self.selection.anchor.is_some() {
+            offer(self.input, None);
+        }
         if self.selection.anchor.is_some() {
             if GetCapture() == self.hw {
                 return;
@@ -680,6 +798,10 @@ impl App {
         }
         for (i, r) in self.rooms.iter_mut().enumerate() {
             dirty |= r.tick(self.active == i)
+        }
+        let now = Instant::now();
+        if now >= self.next_preview {
+            self.refresh_preview(now)
         }
         let moving = self
             .rooms
@@ -1076,6 +1198,7 @@ impl App {
         }
     }
     unsafe fn scroll(&mut self, d: i32) {
+        offer(self.input, None);
         if self.selection.anchor.is_some() {
             return;
         }
@@ -1177,6 +1300,12 @@ impl App {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
         match (ctrl, k) {
+            (false, 27) if focus == self.input && PREVIEW.with_borrow(|p| p.painted) => {
+                if let Some(room) = self.rooms.get_mut(self.active) {
+                    room.dismissed = PREVIEW.with_borrow(|p| p.offered.clone())
+                }
+                offer(self.input, None);
+            }
             (_, 27) if self.selection.range.is_some() => {
                 if self.selection.anchor.take().is_some() {
                     ReleaseCapture();
@@ -1220,6 +1349,10 @@ impl App {
                 self.select((self.active + 1) % self.rooms.len())
             }
             (false, 9) => {
+                if focus == self.input && GetKeyState(VK_SHIFT as i32) >= 0 && self.accept_preview()
+                {
+                    return true;
+                }
                 SetFocus(if GetFocus() == self.channel {
                     self.input
                 } else {
@@ -1240,6 +1373,13 @@ impl App {
 unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
     match m {
         WM_ERASEBKGND => return 1,
+        WM_COMMAND if w >> 16 == 0x300 && l != 0 => {
+            // A native edit may repaint only the characters that changed.
+            // Clear the entire ghost, including its Tab hint, on the first edit.
+            if GetDlgCtrlID(l as HWND) == 101 {
+                offer(l as HWND, None)
+            }
+        }
         WM_CTLCOLOREDIT => {
             let dc = w as HDC;
             SetBkColor(dc, rgb(FIELD));
@@ -1328,9 +1468,15 @@ pub unsafe fn run() {
         e
     };
     let channel = edit("Channel or live URL");
-    let input = edit("Write a message…   ↑ ↓  Recall selections");
+    let input = edit("");
+    SetWindowLongPtrW(input, GWLP_ID, 101);
+    assert_ne!(
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(input, Some(composer_proc), 1, 0),
+        0
+    );
     let (account_tx, account_rx) = channel_pair();
     let mut a = Box::new(App {
+        next_preview: Instant::now(),
         selection: Selection::default(),
         history: History::default(),
         frozen_shift: 0,
@@ -1426,7 +1572,7 @@ pub unsafe fn run() {
                     a.join();
                     assert!(a.rooms.is_empty() && !a.notice.is_empty());
                     let (tx, rx) = sync_channel(2);
-                    let (cmd, _out) = sync_channel(1);
+                    let (cmd, out) = sync_channel(1);
                     let mut demo = Room::with_channels(Site::Twitch, "demo".into(), cmd, rx);
                     for text in ["one two", "three 😄 four"] {
                         tx.send(Event::Chat(Line {
@@ -1472,7 +1618,42 @@ pub unsafe fn run() {
                         assert!(a.recall(older));
                         assert_eq!(read(input), expected);
                     }
-                    assert!(_out.try_recv().is_err());
+                    assert!(out.try_recv().is_err());
+                    // Exercise the real EDIT control and a disconnected send queue.
+                    let now = Instant::now();
+                    let room = &mut a.rooms[0];
+                    room.status = "Connected".into();
+                    for id in 0..6 {
+                        room.lines.push_back(Line {
+                            live: Some((now, id.to_string())),
+                            text: "Kappa".into(),
+                            ..Default::default()
+                        });
+                    }
+                    a.refresh_preview(now);
+                    assert_eq!(read(input), "draft");
+                    assert!(PREVIEW.with_borrow(|p| p.offered.is_none()));
+                    set(input, "");
+                    a.refresh_preview(now);
+                    assert!(!a.accept_preview()); // never accept before paint
+                    let dc = GetDC(input);
+                    draw_preview(input, dc);
+                    ReleaseDC(input, dc);
+                    assert!(PREVIEW.with_borrow(|p| p.painted));
+                    assert!(read(input).is_empty());
+                    a.logins[0].token = "offline-test".into();
+                    a.send();
+                    assert!(out.try_recv().is_err());
+                    assert!(a.accept_preview());
+                    assert_eq!(read(input), "Kappa");
+                    assert!(out.try_recv().is_err());
+                    a.send();
+                    assert_eq!(out.try_recv().unwrap(), "Kappa");
+                    a.refresh_preview(now);
+                    assert!(PREVIEW.with_borrow(|p| p.offered.is_some()));
+                    a.refresh_preview(now + std::time::Duration::from_secs(3));
+                    assert!(PREVIEW.with_borrow(|p| p.offered.is_none()));
+                    assert!(!a.accept_preview());
                     DestroyWindow(hw);
                 } else {
                     a.tick()

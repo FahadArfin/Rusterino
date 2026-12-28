@@ -3,6 +3,7 @@ mod auth;
 mod chat;
 mod emotes;
 mod selection;
+mod trend;
 mod ui;
 mod update;
 fn main() {

@@ -14,6 +14,12 @@ Save Rusterino.exe in a writable folder and open it. The binary is unsigned. Cho
 - Ordinary launches remember channels, selected tab and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts are kept in memory only.
 - New messages slide upward over 185 ms. Scrolling back pauses the motion.
 
+## Live Tab suggestions
+
+When one emote or short message dominates the current chat, the empty composer shows it in gray. Press **Tab** to put it in your draft, then **Enter** to send. **Esc** hides the current suggestion. You can ignore it and type normally. Suggestions never overwrite a draft or enter the copy history.
+
+The app counts each account's latest live message over six seconds. A suggestion needs five accounts, at least 40% of recent participants and a lead of two accounts. Repetitions of a known emote count as one emote. Initial history, local echoes and system notices are excluded. The hint disappears when fewer than two supporters remain in the last 2.5 seconds on Twitch, 3.5 seconds on Kick or 5.5 seconds on YouTube. The longer intervals allow for polling.
+
 ## Copy and reuse messages
 
 - Click a message to select its text without the username. Double-click to copy immediately.
