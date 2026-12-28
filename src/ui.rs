@@ -3,6 +3,7 @@ use crate::{
     auth,
     chat::*,
     emotes::{self, Bitmap},
+    selection::{self, History, Point, Range, Selection, Span},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -149,6 +150,7 @@ impl Glide {
     }
 }
 struct Room {
+    sequence: u64,
     glide: Glide,
     striped: bool,
     site: Site,
@@ -174,8 +176,17 @@ impl Room {
             rx,
         };
         thread::spawn(move || worker.run());
+        Self::with_channels(site, name, cmd, events)
+    }
+    fn with_channels(
+        site: Site,
+        name: String,
+        cmd: SyncSender<String>,
+        events: Receiver<Event>,
+    ) -> Self {
         Self {
             glide: Glide::default(),
+            sequence: 0,
             striped: false,
             site,
             name,
@@ -194,7 +205,9 @@ impl Room {
         for e in self.events.try_iter().take(150) {
             dirty = true;
             match e {
-                Event::Chat(l) => {
+                Event::Chat(mut l) => {
+                    self.sequence += 1;
+                    l.seq = self.sequence;
                     if active && self.offset == 0 {
                         self.glide.pending += 1
                     }
@@ -279,6 +292,9 @@ enum Account {
     Done(usize, Result<Login>),
 }
 struct App {
+    selection: Selection,
+    history: History,
+    frozen_shift: i32,
     refreshing: [bool; 3],
     next_refresh: Instant,
     next_check: Instant,
@@ -332,6 +348,8 @@ impl App {
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
+        self.selection = Selection::default();
+        self.history.reset();
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.draft = read(self.input)
         }
@@ -412,6 +430,7 @@ impl App {
             return;
         }
         if r.cmd.try_send(t.into()).is_ok() {
+            self.history.reset();
             set(self.input, "")
         } else {
             self.say("Unable to queue message")
@@ -500,6 +519,7 @@ impl App {
                 next.draft = std::mem::take(&mut r.draft);
                 if r.site == Site::Twitch {
                     next.lines = std::mem::take(&mut r.lines);
+                    next.sequence = r.sequence;
                     next.offset = r.offset;
                     next.striped = r.striped;
                 }
@@ -565,6 +585,13 @@ impl App {
         }
     }
     unsafe fn tick(&mut self) {
+        if self.selection.anchor.is_some() {
+            if GetCapture() == self.hw {
+                return;
+            }
+            self.selection.anchor = None;
+            self.update();
+        }
         if Instant::now() >= self.next_check {
             self.check(false)
         }
@@ -729,6 +756,7 @@ impl App {
             label(dc, w - 38, 59, 35, 32, "☰", WHITE, true)
         }
         self.animating = false;
+        self.selection.spans.clear();
         let mut status = "Choose a service and join a channel".to_owned();
         let mut action = "Join";
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -749,6 +777,9 @@ impl App {
             }
             if r.offset > 0 {
                 status = "Paused   •   Click here or press End to resume".into()
+            }
+            if GetFocus() == self.hw && self.selection.range.is_some() {
+                status = "Ctrl+C  Copy    •    ↑ ↓  Recall    •    Esc  Clear".into()
             }
             if r.lines.is_empty() {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
@@ -827,7 +858,10 @@ impl App {
             if r.glide.pending > 0 {
                 r.glide.push(added, cap, now)
             }
-            let shift = r.glide.position(now);
+            if self.selection.anchor.is_none() {
+                self.frozen_shift = r.glide.position(now)
+            }
+            let shift = self.frozen_shift;
             let lineh = self.size + 9;
             for (i, l, base, height, spans) in rows {
                 let bottom = base + shift;
@@ -837,8 +871,32 @@ impl App {
                 if (i % 2 == 0) != r.striped {
                     rect(dc, 0, bottom, w, height, 0x1a1b21)
                 }
-                for (x, row, width, word, bold, url) in spans {
+                for (index, (x, row, width, word, bold, url)) in spans.into_iter().enumerate() {
                     let y = bottom + 3 + row * lineh;
+                    if y + lineh < 94 || y >= h - 92 {
+                        continue;
+                    }
+                    let point = Point(l.seq, index + usize::from(l.name.is_empty()));
+                    self.selection.spans.push(Span {
+                        point,
+                        left: x,
+                        right: x + width,
+                        top: y - if row == 0 { 3 } else { 0 },
+                        height: lineh
+                            + if row == 0 { 3 } else { 0 }
+                            + if y + lineh + 3 == bottom + height {
+                                3
+                            } else {
+                                0
+                            },
+                    });
+                    if self
+                        .selection
+                        .range
+                        .is_some_and(|range| range.contains(point))
+                    {
+                        rect(dc, x - 2, y, width + 4, lineh, 0x514389);
+                    }
                     if let Some(url) = url
                         && let Some(Some(b)) = self.cache.map.get(&url)
                     {
@@ -947,7 +1005,18 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
         let (w, h) = (r.right, r.bottom);
-        if y < 54 {
+        if (94..h - 92).contains(&y) {
+            self.notice.clear();
+            self.selection.text.clear();
+            self.selection.range = None;
+            if let Some(point) = self.selection.hit(x, y) {
+                SetFocus(self.hw);
+                self.selection.anchor = Some((point, x, y));
+                self.selection.range = Some(Range::message(point.0));
+                SetCapture(self.hw);
+            }
+            self.update();
+        } else if y < 54 {
             if x < 115 {
                 let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 47);
                 if n > 0 {
@@ -1005,6 +1074,9 @@ impl App {
         }
     }
     unsafe fn scroll(&mut self, d: i32) {
+        if self.selection.anchor.is_some() {
+            return;
+        }
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.glide = Glide::default();
             r.offset =
@@ -1012,9 +1084,115 @@ impl App {
             self.update()
         }
     }
+    unsafe fn finish_selection(&mut self, x: i32, y: i32) {
+        if self.selection.anchor.is_none() {
+            return;
+        }
+        self.selection.drag(x, y);
+        self.selection.anchor = None;
+        ReleaseCapture();
+        if let Some(range) = self.selection.range
+            && let Some(room) = self.rooms.get(self.active)
+        {
+            self.selection.text = range.text(&room.lines);
+            self.history.remember(&self.selection.text);
+        }
+        self.update();
+    }
+    unsafe fn copy_chat(&mut self) {
+        if self.selection.text.is_empty() {
+            return;
+        }
+        if selection::copy(self.hw, &self.selection.text) {
+            self.history.remember(&self.selection.text);
+            self.say("Copied   •   ↑ ↓  Recall messages")
+        } else {
+            self.say("Clipboard busy • try Ctrl+C again")
+        }
+    }
+    unsafe fn context(&mut self, x: i32, y: i32) {
+        let mut bounds = RECT::default();
+        GetClientRect(self.hw, &mut bounds);
+        if !(94..bounds.bottom - 92).contains(&y) {
+            return;
+        }
+        let Some(p) = self.selection.hit(x, y) else {
+            return;
+        };
+        let Some(r) = self.rooms.get(self.active) else {
+            return;
+        };
+        let body = Range::message(p.0).text(&r.lines);
+        let full = Range(Point(p.0, 0), Point(p.0, usize::MAX)).text(&r.lines);
+        let mut items = vec![
+            "Copy message".into(),
+            "Copy with username".into(),
+            "Insert into draft".into(),
+        ];
+        if self.selection.range.is_some_and(|a| a.contains(p)) && !self.selection.text.is_empty() {
+            items.push("Copy selection".into())
+        }
+        match self.menu(&items, x, y) {
+            1 => {
+                self.selection.text = body;
+                self.selection.range = Some(Range::message(p.0))
+            }
+            2 => {
+                self.selection.text = full;
+                self.selection.range = Some(Range(Point(p.0, 0), Point(p.0, usize::MAX)))
+            }
+            3 => {
+                let body = body.replace(['\r', '\n'], " ");
+                if body.encode_utf16().count() + read(self.input).encode_utf16().count() > 900 {
+                    self.say("Too long to insert");
+                    return;
+                }
+                self.history.remember(&body);
+                SetFocus(self.input);
+                SendMessageW(self.input, 0xc2, 1, wide(&body).as_ptr() as isize);
+                return;
+            }
+            4 => {}
+            _ => return,
+        }
+        SetFocus(self.hw);
+        self.copy_chat()
+    }
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let focus = GetFocus();
         match (ctrl, k) {
+            (_, 27) if self.selection.range.is_some() => {
+                if self.selection.anchor.take().is_some() {
+                    ReleaseCapture();
+                }
+                self.selection.range = None;
+                self.selection.text.clear();
+                self.notice.clear();
+                SetFocus(self.input);
+                self.update();
+            }
+            (true, 67) if focus == self.hw => self.copy_chat(),
+            (true, 86) if focus == self.hw => {
+                SetFocus(self.input);
+                SendMessageW(self.input, WM_PASTE, 0, 0);
+            }
+            (false, 38 | 40)
+                if (focus == self.input || focus == self.hw)
+                    && GetKeyState(VK_SHIFT as i32) >= 0 =>
+            {
+                let Some(text) = self.history.recall(k == 38, read(self.input)) else {
+                    return false;
+                };
+                SetFocus(self.input);
+                set(self.input, &text);
+                SendMessageW(self.input, 0xb1, text.encode_utf16().count(), -1);
+                self.notice.clear();
+                self.update();
+            }
+            (_, 13) if focus == self.hw => {
+                SetFocus(self.input);
+            }
             (_, 13) => {
                 if GetFocus() == self.channel {
                     self.join()
@@ -1096,7 +1274,7 @@ pub unsafe fn run() {
     let instance = GetModuleHandleW(null());
     let class = wide("RusterinoDesktop");
     let wc = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
+        style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
@@ -1142,9 +1320,12 @@ pub unsafe fn run() {
         e
     };
     let channel = edit("Channel or live URL");
-    let input = edit("Write a message…");
+    let input = edit("Write a message…   ↑ ↓  Recall selections");
     let (account_tx, account_rx) = channel_pair();
     let mut a = Box::new(App {
+        selection: Selection::default(),
+        history: History::default(),
+        frozen_shift: 0,
         refreshing: [false; 3],
         next_refresh: Instant::now(),
         next_check: Instant::now(),
@@ -1234,7 +1415,46 @@ pub unsafe fn run() {
                     set(channel, "bad channel");
                     a.join();
                     assert!(a.rooms.is_empty() && !a.notice.is_empty());
+                    let (tx, rx) = sync_channel(2);
+                    let (cmd, _out) = sync_channel(1);
+                    let mut demo = Room::with_channels(Site::Twitch, "demo".into(), cmd, rx);
+                    for text in ["one two", "three 😄 four"] {
+                        tx.send(Event::Chat(Line {
+                            name: "viewer".into(),
+                            text: text.into(),
+                            ..Default::default()
+                        }))
+                        .ok();
+                    }
+                    demo.tick(false);
+                    a.rooms.push(demo);
+                    a.select(0);
+                    a.zoom(27);
                     UpdateWindow(hw);
+                    let at = |id, word| {
+                        a.selection
+                            .spans
+                            .iter()
+                            .find(|s| s.point == Point(id, word))
+                            .copied()
+                            .unwrap()
+                    };
+                    let first = at(1, 2);
+                    let last = at(2, 2);
+                    a.click(first.left + 1, first.top + 5);
+                    a.finish_selection(last.left + 1, last.top + 5);
+                    assert_eq!(a.selection.text, "two\r\nviewer: three 😄");
+                    a.click(last.left + 1, last.top + 5);
+                    a.finish_selection(last.left + 1, last.top + 5);
+                    assert_eq!(a.selection.text, "three 😄 four");
+                    assert_eq!(
+                        a.history.recall(true, "draft".into()).as_deref(),
+                        Some("three 😄 four")
+                    );
+                    assert_eq!(
+                        a.history.recall(false, "three 😄 four".into()).as_deref(),
+                        Some("draft")
+                    );
                     DestroyWindow(hw);
                 } else {
                     a.tick()
@@ -1242,6 +1462,31 @@ pub unsafe fn run() {
                 continue;
             }
             WM_KEYDOWN if a.key(msg.wParam as u32) => continue,
+            WM_MOUSEMOVE if msg.hwnd == hw && a.selection.anchor.is_some() => {
+                a.selection
+                    .drag(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                a.update();
+                continue;
+            }
+            WM_LBUTTONUP if msg.hwnd == hw && a.selection.anchor.is_some() => {
+                a.finish_selection(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                continue;
+            }
+            WM_LBUTTONDBLCLK if msg.hwnd == hw => {
+                let (x, y) = (msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                let mut client = RECT::default();
+                GetClientRect(hw, &mut client);
+                if (94..client.bottom - 92).contains(&y) {
+                    a.copy_chat()
+                } else {
+                    a.click(x, y)
+                }
+                continue;
+            }
+            WM_RBUTTONUP if msg.hwnd == hw => {
+                a.context(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                continue;
+            }
             WM_LBUTTONDOWN if msg.hwnd == hw => {
                 a.click(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
                 continue;

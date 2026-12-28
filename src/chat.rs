@@ -86,6 +86,7 @@ pub struct Login {
 }
 #[derive(Default)]
 pub struct Line {
+    pub seq: u64,
     pub name: String,
     pub text: String,
     pub color: u32,

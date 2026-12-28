@@ -14,6 +14,14 @@ Save Rusterino.exe in a writable folder and open it. The binary is unsigned. Cho
 - Ordinary launches remember channels, selected tab and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts are kept in memory only.
 - New messages slide upward over 185 ms. Scrolling back pauses the motion.
 
+## Copy and reuse messages
+
+- Click a message to select its text without the username. Double-click to copy immediately.
+- Drag to select whole words across lines or messages, then press Ctrl+C. Emotes copy as their text codes. Press Esc to clear the highlight.
+- Right-click for **Copy message**, **Copy with username**, or **Insert into draft**. Ctrl+V pastes into the composer when chat has focus.
+- After selecting a message or while typing in the composer, press ↑ for older selections and ↓ for newer ones. Moving past the newest restores your draft. If you edit a recalled message, that edit becomes your new draft the next time you browse. Nothing is sent automatically.
+- The app remembers 50 distinct selections across tabs in memory until you exit. Line breaks become spaces for recall. Selections beyond the 900-unit Windows edit limit can still be copied. Sending has a separate 450-byte limit.
+
 ## Updates
 
 Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Use **Accounts → Check for updates** to check immediately. Click **Update** beside the zoom controls to install and restart. Clear drafts first. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. It is not a publisher signature. The previous executable remains next to it with the suffix .previous.

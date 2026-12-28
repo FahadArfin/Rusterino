@@ -2,6 +2,7 @@
 mod auth;
 mod chat;
 mod emotes;
+mod selection;
 mod ui;
 mod update;
 fn main() {
