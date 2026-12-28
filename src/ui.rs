@@ -424,6 +424,7 @@ struct App {
     account_rx: Receiver<Account>,
     pending: bool,
     notice: String,
+    status_notice: bool,
     last: Instant,
     search: HWND,
     picker: picker::Picker,
@@ -444,6 +445,7 @@ impl App {
         InvalidateRect(self.hw, null(), 0);
     }
     unsafe fn say(&mut self, t: &str) {
+        self.status_notice = false;
         self.notice = t.into();
         self.last = Instant::now();
         self.update()
@@ -1344,7 +1346,7 @@ impl App {
                             self.select(n - 1)
                         }
                     }
-                    tabs::Action::Status => self.show_status(),
+                    tabs::Action::Status => self.toggle_status(),
                     _ => {}
                 }
             }
@@ -1403,7 +1405,13 @@ impl App {
             self.update();
         }
     }
-    unsafe fn show_status(&mut self) {
+    unsafe fn toggle_status(&mut self) {
+        if self.status_notice && !self.notice.is_empty() {
+            self.notice.clear();
+            self.status_notice = false;
+            self.update();
+            return;
+        }
         if let Some(r) = self.rooms.get(self.active) {
             self.say(&format!(
                 "{}   •   {} viewers   •   {} chatters (5 min)   •   {} emotes",
@@ -1414,7 +1422,8 @@ impl App {
                     .unwrap_or_else(|| "–".into()),
                 r.metrics.chatters,
                 r.catalog.items.len()
-            ))
+            ));
+            self.status_notice = true;
         }
     }
     unsafe fn start_join(&mut self) {
@@ -1805,6 +1814,7 @@ pub unsafe fn run() {
         account_rx,
         pending: false,
         notice: String::new(),
+        status_notice: false,
         last: Instant::now(),
         picker: Default::default(),
         search,
@@ -1925,6 +1935,19 @@ pub unsafe fn run() {
                     demo.tick(false);
                     a.rooms.push(demo);
                     a.select(0);
+                    let signal_x = bounds.right - 28;
+                    a.click(signal_x, 61);
+                    assert!(a.status_notice && !a.notice.is_empty());
+                    a.rooms[0].metrics.chatters = 12;
+                    a.click(signal_x, 61);
+                    assert!(a.notice.is_empty());
+                    a.click(signal_x, 61);
+                    assert!(a.notice.contains("12 chatters"));
+                    a.say("Other notice");
+                    a.click(signal_x, 61);
+                    assert!(a.status_notice);
+                    a.click(signal_x, 61);
+                    assert!(a.notice.is_empty());
                     a.zoom(27);
                     // Updater probes run without showing a second window. Hidden
                     // windows do not receive a paint event from UpdateWindow.
