@@ -75,8 +75,8 @@ Rusterino stores access and refresh tokens separately using Windows DPAPI for th
 
 **Twitch**
 
-1. Verify your email and enable two-factor authentication. Open [Twitch Applications](https://dev.twitch.tv/console/apps) and choose **Register Your Application**.
-2. Enter a unique name, select the relevant category and choose **Public**. Add `http://localhost:43896/callback` under **OAuth Redirect URLs**. Click **Add**, complete the verification and choose **Create**.
+1. Verify your email and enable two-factor authentication in [Security and Privacy](https://www.twitch.tv/settings/security). Refresh [Twitch Applications](https://dev.twitch.tv/console/apps) after enabling it and choose **Register Your Application**.
+2. Enter a unique name, select the relevant category and choose **Public**. Enter `http://localhost:43896/callback` in the first **OAuth Redirect URLs** field. Leave exactly one row. **Add** creates another field, and an empty row can cause an [HTTPS warning](https://discuss.dev.twitch.com/t/unable-to-use-localhost-are-redirect-url-for-oauth-implicit-grant-flow/61951). Remove any blank row, complete verification and choose **Create**.
 3. Choose **Manage** and copy the public **Client ID**. Rusterino uses [authorization code with PKCE](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#pkce-enhanced-authorization-code-grant-flow) for `chat:read` and `chat:edit`. No client secret is required.
 
 **YouTube**
