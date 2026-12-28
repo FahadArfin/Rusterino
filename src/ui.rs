@@ -8,6 +8,7 @@ mod groups;
 mod picker;
 mod picker_test;
 mod replies;
+mod scroll;
 mod tabs;
 use crate::{
     auth,
@@ -273,7 +274,8 @@ struct Room {
     site: Site,
     name: String,
     lines: VecDeque<Line>,
-    offset: usize,
+    scroll: scroll::Scroll,
+    held: VecDeque<Line>,
     status: String,
     icons: HashMap<String, String>,
     cmd: SyncSender<Outgoing>,
@@ -322,7 +324,8 @@ impl Room {
             site,
             name,
             lines: Default::default(),
-            offset: 0,
+            scroll: Default::default(),
+            held: Default::default(),
             status: "Connecting…".into(),
             icons: Default::default(),
             cmd,
@@ -333,7 +336,7 @@ impl Room {
     }
     fn trend(&self, now: Instant) -> Option<&str> {
         if self.reply.is_some()
-            || self.offset > 0
+            || self.scroll.offset > 0.
             || !(self.status.starts_with("Connected") || self.status.starts_with("Recent"))
         {
             return None;
@@ -355,15 +358,12 @@ impl Room {
                     l.seq = NEXT.fetch_add(1, Ordering::Relaxed);
                     l.origin = Some(self.site);
                     self.arrivals += 1;
-                    if active && self.offset == 0 {
+                    if active && self.scroll.offset == 0. {
                         self.glide.pending += 1
                     }
                     self.lines.push_back(l);
                     if self.lines.len() > 350 {
                         self.lines.pop_front();
-                    }
-                    if self.offset > 0 {
-                        self.offset += 1
                     }
                 }
                 Event::Status(t) => self.status = t,
@@ -373,10 +373,16 @@ impl Room {
                     }
                     self.catalog.extend(m);
                 }
-                Event::Remove(id) => self.lines.retain(|l| l.id != id),
-                Event::Clear(name) => self
-                    .lines
-                    .retain(|l| !name.is_empty() && !l.name.eq_ignore_ascii_case(&name)),
+                Event::Remove(id) => {
+                    for buffer in [&mut self.lines, &mut self.held] {
+                        buffer.retain(|l| l.id != id)
+                    }
+                }
+                Event::Clear(name) => {
+                    for buffer in [&mut self.lines, &mut self.held] {
+                        buffer.retain(|l| !name.is_empty() && !l.name.eq_ignore_ascii_case(&name))
+                    }
+                }
             }
         }
 
@@ -881,10 +887,9 @@ impl App {
         if now >= self.next_preview {
             self.refresh_preview(now)
         }
-        let moving = self
-            .rooms
-            .get(self.active)
-            .is_some_and(|r| r.glide.pending > 0 || r.glide.position(Instant::now()) > 0);
+        let moving = self.rooms.get(self.active).is_some_and(|r| {
+            r.scroll.moving() || r.glide.pending > 0 || r.glide.position(Instant::now()) > 0
+        });
         dirty |= self.fast || moving;
         if self.fast != moving {
             self.fast = moving;
@@ -943,9 +948,6 @@ impl App {
         self.reply_buttons.clear();
         let mut status = String::new();
         if let Some(r) = self.rooms.get_mut(self.active) {
-            if r.offset > 0 {
-                status = "Paused   •   Click here or press End to resume".into()
-            }
             if GetFocus() == self.hw && self.selection.range.is_some() {
                 status = "Ctrl+C  Copy    •    ↑ ↓  Recall    •    Esc  Clear".into()
             }
@@ -964,23 +966,27 @@ impl App {
             }
             let saved = SaveDC(dc);
             let edge = h - 74;
+            let banner = if r.scroll.paused() { scroll::BANNER } else { 0 };
             IntersectClipRect(dc, 0, 94, w, edge);
             let mut bottom = edge - 5;
+            if banner > 0 && r.visible_len().saturating_sub(r.scroll.offset as usize) <= 1 {
+                bottom -= banner;
+            }
             let mut rows = Vec::new();
             let mut added = 0;
             let cap = (self.size + 15) * 4;
             // Keep ordinary single-source frames allocation-free for the timeline.
             let mixed = r
                 .combined
-                .then(|| Room::timeline(&r.lines, &r.linked, true));
-            let single = r
-                .lines
-                .iter()
-                .take(if r.combined { 0 } else { r.lines.len() });
+                .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true));
+            let single = (!r.combined)
+                .then(|| r.held.iter().chain(&r.lines))
+                .into_iter()
+                .flatten();
             for l in single
                 .chain(mixed.into_iter().flatten())
                 .rev()
-                .skip(r.offset)
+                .skip(r.scroll.offset as usize)
             {
                 let source = l.origin.unwrap_or(r.site);
                 let icons = if source == r.site {
@@ -1052,6 +1058,10 @@ impl App {
                 let height = (row + 1) * lineh + 6;
                 if rows.len() < r.glide.pending {
                     added += height
+                }
+                if rows.is_empty() {
+                    // Interpolate in pixels using the wrapping and emotes of the entering row.
+                    bottom += (height as f32 * r.scroll.offset.fract()).round() as i32;
                 }
                 bottom -= height;
                 rows.push((l, bottom, height, spans, personal));
@@ -1163,7 +1173,7 @@ impl App {
                 }
                 let over = self
                     .pointer
-                    .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge));
+                    .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge - banner));
                 let selected = r.reply.as_ref().is_some_and(|reply| reply.seq == l.seq);
                 if over
                     && !l.name.is_empty()
@@ -1211,6 +1221,14 @@ impl App {
                 }
             }
             RestoreDC(dc, saved);
+            if banner > 0 && !self.picker.open {
+                let top = edge - banner;
+                let hot = self.pointer.is_some_and(|(_, y)| (top..edge).contains(&y));
+                scroll::shade(dc, top, w, hot);
+                rect(dc, 0, top, w, 1, 0x303036);
+                SelectObject(dc, self.body_font);
+                label(dc, 0, top, w, banner, "More messages below", WHITE, true);
+            }
         } else {
             SelectObject(dc, self.bold);
             label(dc, 12, h / 2 - 64, w - 24, 48, "Rusterino", ACCENT, true);
@@ -1244,6 +1262,15 @@ impl App {
         };
 
         if !notice.is_empty() && !self.picker.open {
+            let h = if self
+                .rooms
+                .get(self.active)
+                .is_some_and(|r| r.scroll.paused())
+            {
+                h - scroll::BANNER
+            } else {
+                h
+            };
             round(dc, 12, h - 109, w - 24, 30, 7, 0x232326, 0x47474b);
             label(dc, 22, h - 109, w - 44, 30, notice, 0xffc094, false);
         }
@@ -1343,15 +1370,17 @@ impl App {
             }
             return;
         }
-        let notice_top = h - 110;
-        if y >= notice_top
-            && (!self.notice.is_empty()
-                || self.rooms.get(self.active).is_some_and(|r| r.offset > 0))
-        {
+        let paused = self
+            .rooms
+            .get(self.active)
+            .is_some_and(|r| r.scroll.paused());
+        if paused && y >= h - 74 - scroll::BANNER {
+            self.resume_live();
+            return;
+        }
+        let notice_top = h - 110 - if paused { scroll::BANNER } else { 0 };
+        if y >= notice_top && !self.notice.is_empty() {
             self.notice.clear();
-            if let Some(r) = self.rooms.get_mut(self.active) {
-                r.offset = 0;
-            }
             self.update();
             return;
         }
@@ -1419,15 +1448,21 @@ impl App {
             self.context(x, y)
         }
     }
+    unsafe fn resume_live(&mut self) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.scroll.resume(Instant::now());
+            SetTimer(self.hw, 1, 15, None);
+            self.fast = true;
+            self.update();
+        }
+    }
     unsafe fn scroll(&mut self, d: i32) {
         offer(self.input, None);
         if self.selection.anchor.is_some() {
             return;
         }
         if let Some(r) = self.rooms.get_mut(self.active) {
-            r.glide = Glide::default();
-            r.offset =
-                (r.offset as i32 + d).clamp(0, r.visible_len().saturating_sub(1) as i32) as usize;
+            r.scroll_by(d, Instant::now());
             self.update()
         }
     }
@@ -1463,6 +1498,14 @@ impl App {
         let mut bounds = RECT::default();
         GetClientRect(self.hw, &mut bounds);
         if !(94..bounds.bottom - 74).contains(&y) {
+            return;
+        }
+        if self
+            .rooms
+            .get(self.active)
+            .is_some_and(|r| r.scroll.paused())
+            && y >= bounds.bottom - 74 - scroll::BANNER
+        {
             return;
         }
         let Some(p) = self.selection.hit(x, y) else {
@@ -1600,8 +1643,13 @@ impl App {
             }
             (_, 33) => self.scroll(10),
             (_, 34) => self.scroll(-10),
-            (_, 35) if self.rooms.get(self.active).is_some_and(|r| r.offset > 0) => {
-                self.scroll(-400)
+            (_, 35)
+                if self
+                    .rooms
+                    .get(self.active)
+                    .is_some_and(|r| r.scroll.paused()) =>
+            {
+                self.resume_live()
             }
             _ => return false,
         }
@@ -1977,6 +2025,7 @@ pub unsafe fn run() {
                     assert_eq!(out.try_recv().unwrap().text, "twitch draft");
                     assert!(other_out.try_recv().is_err());
                     replies::check(&mut a, &events, &other_out, &out);
+                    scroll::check(&mut a, bounds.right, bounds.bottom);
                     DestroyWindow(hw);
                 } else {
                     a.tick()

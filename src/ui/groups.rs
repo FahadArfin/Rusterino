@@ -30,6 +30,37 @@ mod tests {
     }
 
     #[test]
+    fn pause_tracks_both_sources_and_moderation() {
+        let (mut room, twitch) = fixture(Site::Twitch, "chat");
+        let (other, kick) = fixture(Site::Kick, "chat");
+        room.linked.push(other);
+        room.combined = true;
+        let logins = SITES.map(|_| Login {
+            token: "fixture".into(),
+            expires: u64::MAX,
+            ..Default::default()
+        });
+        for id in ["older", "reading", "below"] {
+            twitch
+                .send(Event::Chat(Line {
+                    id: id.into(),
+                    ..Default::default()
+                }))
+                .unwrap();
+        }
+        room.poll(true, true, &logins);
+        room.scroll_by(1, Instant::now());
+        twitch.send(Event::Remove("older".into())).unwrap();
+        kick.send(Event::Chat(Line::note("new"))).unwrap();
+        room.poll(true, true, &logins);
+        assert_eq!(room.scroll.offset, 2.);
+        assert_eq!(room.visible()[0].id, "reading");
+        room.live();
+        assert_eq!(room.visible_len(), 3);
+        assert!(room.sources().all(|s| s.held.is_empty()));
+    }
+
+    #[test]
     fn combined_gate_selection_and_moderation() {
         let (mut r, twitch) = fixture(Site::Twitch, "demo");
         let (k, kick) = fixture(Site::Kick, "demo");
@@ -115,6 +146,7 @@ impl Room {
     // Keep the composing source at the root. Each worker owns its own draft,
     // emote catalog and history, even when chat is displayed together.
     pub(super) fn choose(&mut self, site: Site) {
+        self.live();
         self.combined = false;
         self.restore_mix = false;
         if let Some(i) = self.linked.iter().position(|s| s.site == site) {
@@ -122,9 +154,11 @@ impl Room {
             std::mem::swap(self, &mut links[i]);
             self.linked = links;
         }
-        self.offset = 0;
     }
     pub(super) fn reconnect(&mut self, login: Login) {
+        if self.site != Site::Twitch {
+            self.live()
+        }
         let mut next = Room::new(self.site, self.name.clone(), login);
         next.draft = std::mem::take(&mut self.draft);
         next.reply = self.reply.take();
@@ -133,7 +167,8 @@ impl Room {
         next.restore_mix = self.restore_mix;
         if self.site == Site::Twitch {
             next.lines = std::mem::take(&mut self.lines);
-            next.offset = self.offset;
+            next.held = std::mem::take(&mut self.held);
+            next.scroll = std::mem::take(&mut self.scroll);
         }
         *self = next;
     }
@@ -143,41 +178,49 @@ impl Room {
                 .map(|s| s.lines.len())
                 .sum::<usize>()
                 .min(350)
+                + self.sources().map(|s| s.held.len()).sum::<usize>().min(350)
         } else {
-            self.lines.len()
+            self.lines.len() + self.held.len()
         }
     }
     pub(super) fn timeline<'a>(
+        held: &'a VecDeque<Line>,
         lines: &'a VecDeque<Line>,
         linked: &'a [Room],
         combined: bool,
     ) -> Vec<&'a Line> {
-        let mut rows: Vec<_> = lines.iter().collect();
-        if combined {
-            for s in linked {
-                rows.extend(&s.lines)
+        let mut rows = Vec::new();
+        for frozen in [true, false] {
+            let start = rows.len();
+            rows.extend(if frozen { held } else { lines });
+            if combined {
+                for s in linked {
+                    rows.extend(if frozen { &s.held } else { &s.lines });
+                }
+                rows[start..].sort_unstable_by_key(|l: &&Line| l.seq);
+                let excess = (rows.len() - start).saturating_sub(350);
+                rows.drain(start..start + excess);
             }
-            rows.sort_unstable_by_key(|l| l.seq);
-            rows.drain(..rows.len().saturating_sub(350));
         }
         rows
     }
     pub(super) fn visible(&self) -> Vec<&Line> {
-        Self::timeline(&self.lines, &self.linked, self.combined)
+        Self::timeline(&self.held, &self.lines, &self.linked, self.combined)
     }
     pub(super) fn poll(&mut self, active: bool, testing: bool, logins: &[Login; 3]) -> bool {
         let mut dirty = false;
         if self.restore_mix && signed_in(logins) && !self.linked.is_empty() {
             self.restore_mix = false;
             self.combined = true;
-            self.offset = 0;
+            self.live();
             dirty = true;
         }
         if self.combined && !signed_in(logins) {
             self.combined = false;
-            self.offset = 0;
+            self.live();
             dirty = true;
         }
+        let before = self.visible_len();
         dirty |= self.tick(active);
         if !testing {
             dirty |= self.metrics.tick(
@@ -189,12 +232,8 @@ impl Room {
         }
         for s in &mut self.linked {
             dirty |= s.tick(false);
-            if self.combined {
-                if self.offset > 0 {
-                    self.offset += s.arrivals
-                } else if active {
-                    self.glide.pending += s.arrivals
-                }
+            if self.combined && active && self.scroll.offset == 0. {
+                self.glide.pending += s.arrivals;
             }
             if !testing {
                 dirty |= s
@@ -202,7 +241,7 @@ impl Room {
                     .tick(s.site, &s.name, &logins[s.site as usize], &s.lines);
             }
         }
-        self.offset = self.offset.min(self.visible_len().saturating_sub(1));
+        self.advance_scroll(before, Instant::now());
         dirty
     }
 }
@@ -321,7 +360,7 @@ impl App {
                     return;
                 }
                 self.rooms[i].combined = true;
-                self.rooms[i].offset = 0;
+                self.rooms[i].live();
                 self.select(i);
             }
             5 if grouped => {
