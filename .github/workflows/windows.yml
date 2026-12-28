@@ -38,19 +38,73 @@ jobs:
             Rusterino-Windows-x64.zip
             SHA256.txt
           if-no-files-found: error
-  publish:
+  sign:
     needs: windows
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.WINDOWS_SIGNING == 'enabled'
+    runs-on: windows-latest
     permissions:
-      contents: write
-    concurrency: windows-release
+      contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: Rusterino-Windows-x64
+      - name: Prepare portable package
+        run: Expand-Archive Rusterino-Windows-x64.zip -DestinationPath package
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\package\Rusterino.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Require a valid timestamped signature and package the signed executable
+        working-directory: package
+        run: |
+          $sig = Get-AuthenticodeSignature .\Rusterino.exe
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Publisher signature verification failed" }
+          Compress-Archive -Path Rusterino.exe, README.md -DestinationPath Rusterino-Windows-x64.zip
+          Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed
+          path: |
+            package/Rusterino.exe
+            package/Rusterino-Windows-x64.zip
+            package/SHA256.txt
+          if-no-files-found: error
+  publish:
+    needs: [windows, sign]
+    if: >-
+      !cancelled() && needs.windows.result == 'success' &&
+      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && vars.WINDOWS_SIGNING == '')) &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    concurrency: windows-release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign.result == 'success' && 'signed' || 'Rusterino-Windows-x64' }}
+      - name: Attest the exact release files
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            Rusterino.exe
+            Rusterino-Windows-x64.zip
       - name: Publish portable executable and ZIP
         env:
+          SIGNED: ${{ needs.sign.result }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -60,6 +114,8 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
           if [[ "$latest" =~ ^v0\.2\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= GITHUB_RUN_NUMBER )); then exit 0; fi
+          signature="No Windows publisher signature."
+          if [[ "$SIGNED" == success ]]; then signature="Windows publisher signature verified at build time."; fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "Rusterino $tag for Windows x64" --latest \
-            --notes "Download Rusterino.exe to a writable folder and run it. The portable app is unsigned. Future builds appear in the app as an Update button. Built from $GITHUB_SHA." \
+            --notes "Download Rusterino.exe to a writable folder and run it. $signature Verify the GitHub build with gh attestation verify Rusterino.exe -R $GH_REPO. Future builds appear in the app as an Update button. Built from $GITHUB_SHA." \
             Rusterino.exe Rusterino-Windows-x64.zip SHA256.txt

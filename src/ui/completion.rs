@@ -31,6 +31,62 @@ unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> {
     Some(byte_index(text, a as usize)?..byte_index(text, b as usize)?)
 }
 
+// Single-line Win32 EDIT lacks select-all and reliable word deletion.
+pub(super) unsafe fn shortcut(input: HWND, key: u32) -> bool {
+    match key {
+        65 => {
+            SendMessageW(input, EM_SETSEL, 0, -1);
+        }
+        8 | 46 => {
+            let text = read(input);
+            let Some(mut range) = selection(input, &text) else {
+                return true;
+            };
+            if range.is_empty() {
+                if key == 8 {
+                    let left = text[..range.start].trim_end();
+                    range.start = left.trim_end_matches(|c: char| !c.is_whitespace()).len();
+                } else {
+                    let right = &text[range.end..];
+                    range.end = text.len()
+                        - right
+                            .trim_start()
+                            .trim_start_matches(|c: char| !c.is_whitespace())
+                            .len();
+                }
+                if range.is_empty() {
+                    return true;
+                }
+                SendMessageW(
+                    input,
+                    EM_SETSEL,
+                    text[..range.start].encode_utf16().count(),
+                    text[..range.end].encode_utf16().count() as isize,
+                );
+            }
+            SendMessageW(input, EM_REPLACESEL, 1, wide("").as_ptr() as isize);
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub(super) unsafe fn check_shortcuts(input: HWND) {
+    let text = "hello 🦀 world";
+    set(input, text);
+    assert!(shortcut(input, 65));
+    assert_eq!(selection(input, text), Some(0..text.len()));
+    SendMessageW(input, EM_SETSEL, 8, 8);
+    assert!(shortcut(input, 8));
+    assert_eq!(read(input), "hello  world");
+    SendMessageW(input, WM_UNDO, 0, 0);
+    assert_eq!(read(input), text);
+    SendMessageW(input, EM_SETSEL, 5, 5);
+    assert!(shortcut(input, 46));
+    assert_eq!(read(input), "hello world");
+    set(input, "");
+}
+
 fn valid(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(|c| c.is_control() || c.is_whitespace())
 }

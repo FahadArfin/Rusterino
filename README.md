@@ -6,7 +6,7 @@ A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GD
 
 ## Start
 
-Save `Rusterino.exe` in a writable folder and open it. The binary is unsigned. Click **+** or press **Ctrl+T** to add a channel. Choose Twitch or Kick, type a channel name and press **Enter**. For YouTube, [configure the API](#accounts) first, then paste a live watch URL.
+Save `Rusterino.exe` in a writable folder and open it. Check the [release notes](https://github.com/FahadArfin/Rusterino/releases/latest) for Windows publisher signature status. Click **+** or press **Ctrl+T** to add a channel. Choose Twitch or Kick, type a channel name and press **Enter**. For YouTube, [configure the API](#accounts) first, then paste a live watch URL.
 
 - **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions.
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text and emote size. **Ctrl+0** resets zoom.
@@ -19,6 +19,14 @@ Save `Rusterino.exe` in a writable folder and open it. The binary is unsigned. C
 - Sign in to all three platforms to use **Combine chats**. Each message has a platform icon. Enter sends only to the platform shown on the tab. Choose **Show** for another platform and combine again to change the destination. Drafts stay separate.
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
+
+## Message field shortcuts
+
+- **Ctrl+A** selects all in the focused message, search or channel field. **Ctrl+C / X / V** copy, cut and paste. **Ctrl+Z** uses native undo.
+- **Ctrl+Left / Right** move by word. Hold **Shift** to select with arrows or **Home / End**. **Ctrl+Backspace / Delete** remove the previous or next word, or the selection. **End** prioritizes a nonempty draft over resuming chat.
+- **Enter** or **Shift+Enter** sends. **Ctrl+Enter** sends and keeps the text. **Up / Down** recall sent or selected messages and return to your draft.
+- **Ctrl+Up / Down** step through reply targets on the current sending platform. **Esc** cancels a reply.
+- **Ctrl+E** opens or closes the emote picker. **Tab / Shift+Tab** cycle emote completions.
 
 ## Browse and insert emotes
 
@@ -36,11 +44,27 @@ Selecting or completing an emote never sends the message. Review your draft and 
 
 **Favorites** and **Recently used** show only emotes available in the current channel. Rusterino stores identifiers for up to 128 favorites and 64 recent emotes in `%LOCALAPPDATA%\Rusterino\emote-library.json`. The recent row shows up to seven matches.
 
+## Adaptive chat pausing
+
+Right-click the signal bars or open **Sign in / Accounts → Chat pausing**. The setting applies to all tabs and is saved in `%LOCALAPPDATA%\Rusterino\pausing.json`. **Balanced** is the default. Choose **Off** for normal continuous scrolling.
+
+| Live messages in the last second | Light | Balanced | Relaxed |
+| --- | ---: | ---: | ---: |
+| 1–5 | Continuous | Continuous | Continuous |
+| 6–15 | 100 ms | 180 ms | 250 ms |
+| 16–39 | 400 ms | 800 ms | 1.2 s |
+| 40–79 | 650 ms | 1.2 s | 1.8 s |
+| 80+ | 1 s | 2 s | 2.5 s |
+
+Five matching messages within a second can trigger a longer break. A thin blue line above the input counts down longer breaks. Incoming messages continue to arrive, then scroll into view together. Combined tabs count all displayed sources. Polling services may deliver several messages at once.
+
+**Pause on hover** is independent and off by default. Rest the pointer over a message for a quarter second to hold incoming chat until you move away. Scroll up to take manual control. **End** returns to live chat.
+
 ## Live Tab suggestions
 
 When one emote or short message dominates the current chat, the empty composer shows it in gray. Press **Tab** to put it in your draft, then **Enter** to send. **Esc** hides the current suggestion. You can ignore it and type normally. Suggestions never overwrite a draft or enter the copy history.
 
-The app counts each account's latest live message over six seconds. A suggestion needs five accounts, at least 40% of recent participants and a lead of two accounts. Repetitions of a known emote count as one emote. Initial history, local echoes and system notices are excluded. The hint disappears when fewer than two supporters remain in the last 2.5 seconds on Twitch, 3.5 seconds on Kick or 5.5 seconds on YouTube. The longer intervals allow for polling.
+The app counts the latest live message from each of the last 24 distinct accounts within six seconds. A known emote needs four accounts and at least 20% support. Short text needs five accounts and 30%. Both need a lead of two accounts. A message containing just one distinct known emote votes for that emote even with extra words. The suggestion omits those words. Initial history, local echoes and system notices are excluded. The hint disappears when fewer than two supporters remain in the last 2.5 seconds on Twitch, 3.5 seconds on Kick or 5.5 seconds on YouTube. The longer intervals allow for polling.
 
 ## Copy and reuse messages
 
@@ -52,7 +76,7 @@ The app counts each account's latest live message over six seconds. A suggestion
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open the account menu and select **Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The binary has no publisher signature. The previous executable remains next to it with the suffix `.previous`.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open the account menu and select **Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 
@@ -106,3 +130,20 @@ The app limits history to 350 messages per source, eight sources, 192 cached ima
 ## Build
 
 On Windows with Visual Studio C++ Build Tools and rustup, run `cargo test --locked` then `cargo build --locked --release`. Run `target\release\rusterino.exe --self-test` for a short native window smoke test. The optional `cargo test --release live -- --ignored --nocapture` requires active public chats and internet access. The GitHub-hosted Windows runner builds, tests, launches and packages every push.
+
+## Verify a download
+
+From the download folder, use [GitHub CLI](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) to check the build provenance of a new release before running it.
+
+```powershell
+gh attestation verify Rusterino.exe -R FahadArfin/Rusterino
+```
+
+For the ZIP, substitute `Rusterino-Windows-x64.zip`. Verify that the source is the Windows desktop workflow on main. GitHub provenance connects the file to the workflow. Windows separately checks Authenticode signatures. Neither check guarantees software is harmless.
+
+### Maintainer setup for Windows signing
+
+1. Create a [Microsoft Artifact Signing account](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), complete Public Trust identity validation and create a Public Trust certificate profile.
+2. Configure an Entra application for [GitHub OIDC](https://github.com/Azure/login#login-with-openid-connect-oidc-recommended) restricted to `repo:FahadArfin/Rusterino:ref:refs/heads/main`. Grant [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles) only on that profile.
+3. Set Actions repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE`. Set `WINDOWS_SIGNING` to `enabled` last. No private keys or client secrets are needed in GitHub.
+4. Run Windows desktop on main. The signing job timestamps the EXE, checks its signature and rebuilds the ZIP and hashes. Once enabled, a failed signing job blocks publication. Verify the downloaded file with `Get-AuthenticodeSignature .\Rusterino.exe` and check the publisher.

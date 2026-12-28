@@ -5,6 +5,7 @@ mod completion;
 mod glyph;
 mod grid;
 mod groups;
+mod pacing;
 mod picker;
 mod picker_test;
 mod replies;
@@ -336,12 +337,17 @@ impl Room {
     }
     fn trend(&self, now: Instant) -> Option<&str> {
         if self.reply.is_some()
-            || self.scroll.offset > 0.
+            || (self.scroll.offset > 0. && !self.scroll.automatic())
             || !(self.status.starts_with("Connected") || self.status.starts_with("Recent"))
         {
             return None;
         }
-        crate::trend::winner(&self.lines, &self.icons, self.site, now)
+        crate::trend::winner(
+            self.held.iter().chain(&self.lines),
+            &self.icons,
+            self.site,
+            now,
+        )
     }
     fn tick(&mut self, active: bool) -> bool {
         self.arrivals = 0;
@@ -397,6 +403,8 @@ enum Account {
     Done(usize, Result<Login>),
 }
 struct App {
+    pacing: pacing::Settings,
+    hover_since: Option<Instant>,
     next_preview: Instant,
     selection: Selection,
     history: History,
@@ -467,6 +475,7 @@ impl App {
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
+        self.hover_since = None;
         self.completion = Default::default();
         self.link_to = None;
         self.joining = false;
@@ -483,6 +492,9 @@ impl App {
         self.active = i;
         self.notice.clear();
         if let Some(r) = self.rooms.get_mut(i) {
+            if r.scroll.automatic() {
+                r.live();
+            }
             r.glide = Glide::default();
             self.provider = r.site as usize;
 
@@ -528,7 +540,7 @@ impl App {
         self.active = usize::MAX;
         self.select(next)
     }
-    unsafe fn send(&mut self) {
+    unsafe fn send(&mut self, keep: bool) {
         let Some(r) = self.rooms.get(self.active) else {
             self.join();
             return;
@@ -571,10 +583,12 @@ impl App {
                 }
             }
             self.picker.dirty = true;
-            self.history.reset();
+            self.history.remember(t);
             self.rooms[self.active].reply = None;
             self.update();
-            set(self.input, "")
+            if !keep {
+                set(self.input, "")
+            }
         } else {
             self.say("Unable to queue message")
         }
@@ -605,7 +619,12 @@ impl App {
             "Check for updates   •   v0.2.{}",
             crate::update::build()
         ));
+        items.push(format!("Chat pausing   •   {:?}…", self.pacing.mode));
         let n = self.menu(&items, self.width() - 195, 48);
+        if n == 7 {
+            self.pacing_menu(self.width() - 235, 48);
+            return;
+        }
         if n == 6 {
             self.check(true);
             return;
@@ -886,6 +905,10 @@ impl App {
             self.refresh_picker();
         }
         let now = Instant::now();
+        let hovering = self.hover_pause(now);
+        if let Some(room) = self.rooms.get_mut(self.active) {
+            dirty |= room.pace(self.pacing.mode, hovering, now);
+        }
         if now >= self.next_preview {
             self.refresh_preview(now)
         }
@@ -1219,6 +1242,18 @@ impl App {
                 }
             }
             RestoreDC(dc, saved);
+            if !self.picker.open
+                && let Some(progress) = r.scroll.progress(now)
+            {
+                rect(
+                    dc,
+                    12,
+                    edge - 1,
+                    ((w - 24) as f32 * progress).round() as i32,
+                    2,
+                    0x60afff,
+                );
+            }
             if banner > 0 && !self.picker.open {
                 let top = edge - banner;
                 let hot = self.pointer.is_some_and(|(_, y)| (top..edge).contains(&y));
@@ -1435,7 +1470,10 @@ impl App {
     }
     unsafe fn secondary(&mut self, x: i32, y: i32, middle: bool) {
         if (32..94).contains(&y) && !self.joining {
-            if let tabs::Action::Select(i) = tabs::hit(self.width(), &self.rooms, self.active, x) {
+            let action = tabs::hit(self.width(), &self.rooms, self.active, x);
+            if !middle && action == tabs::Action::Status {
+                self.pacing_menu(x, y);
+            } else if let tabs::Action::Select(i) = action {
                 if middle {
                     self.close(i)
                 } else {
@@ -1449,6 +1487,7 @@ impl App {
         }
     }
     unsafe fn resume_live(&mut self) {
+        self.hover_since = None;
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.scroll.resume(Instant::now());
             SetTimer(self.hw, 1, 15, None);
@@ -1457,6 +1496,7 @@ impl App {
         }
     }
     unsafe fn scroll(&mut self, d: i32) {
+        self.hover_since = None;
         offer(self.input, None);
         if self.selection.anchor.is_some() {
             return;
@@ -1564,6 +1604,13 @@ impl App {
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
+        if ctrl
+            && !focus.is_null()
+            && [self.input, self.channel, self.search].contains(&focus)
+            && completion::shortcut(focus, k)
+        {
+            return true;
+        }
         if self.picker.open && (!ctrl || k == 27) {
             if focus == self.search || k == 27 {
                 return self.picker_key(k);
@@ -1606,6 +1653,7 @@ impl App {
                 SetFocus(self.input);
                 SendMessageW(self.input, WM_PASTE, 0, 0);
             }
+            (true, 38 | 40) if focus == self.input && !self.picker.open => self.step_reply(k == 38),
             (false, 38 | 40)
                 if (focus == self.input || focus == self.hw)
                     && GetKeyState(VK_SHIFT as i32) >= 0 =>
@@ -1619,7 +1667,7 @@ impl App {
                 if GetFocus() == self.channel {
                     self.join()
                 } else {
-                    self.send()
+                    self.send(ctrl && focus == self.input)
                 }
             }
             (true, 187 | 107) => self.zoom(self.size + 1),
@@ -1644,10 +1692,19 @@ impl App {
             (_, 33) => self.scroll(10),
             (_, 34) => self.scroll(-10),
             (_, 35)
+                if focus == self.channel
+                    || focus == self.search
+                    || (focus == self.input
+                        && (GetWindowTextLengthW(self.input) > 0
+                            || GetKeyState(VK_SHIFT as i32) < 0)) =>
+            {
+                return false;
+            }
+            (_, 35)
                 if self
                     .rooms
                     .get(self.active)
-                    .is_some_and(|r| r.scroll.paused()) =>
+                    .is_some_and(|r| r.scroll.paused() || r.scroll.automatic()) =>
             {
                 self.resume_live()
             }
@@ -1807,6 +1864,12 @@ pub unsafe fn run() {
     );
     let (account_tx, account_rx) = channel_pair();
     let mut a = Box::new(App {
+        pacing: if testing {
+            Default::default()
+        } else {
+            pacing::Settings::load()
+        },
+        hover_since: None,
         next_preview: Instant::now(),
         selection: Selection::default(),
         history: History::default(),
@@ -2025,18 +2088,27 @@ pub unsafe fn run() {
                     assert!(PREVIEW.with_borrow(|p| p.painted));
                     assert!(read(input).is_empty());
                     a.logins[0].token = "offline-test".into();
-                    a.send();
+                    a.send(false);
                     assert!(out.try_recv().is_err());
                     assert!(a.accept_preview());
                     assert_eq!(read(input), "Kappa");
                     assert!(out.try_recv().is_err());
-                    a.send();
+                    a.send(false);
                     assert_eq!(out.try_recv().unwrap().text, "Kappa");
                     a.refresh_preview(now);
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_some()));
                     a.refresh_preview(now + std::time::Duration::from_secs(3));
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_none()));
                     assert!(!a.accept_preview());
+                    set(input, "keep me");
+                    a.send(true);
+                    assert_eq!(out.try_recv().unwrap().text, "keep me");
+                    assert_eq!(read(input), "keep me");
+                    set(input, "");
+                    assert!(a.recall(true));
+                    assert_eq!(read(input), "keep me");
+                    assert!(a.recall(false));
+                    assert_eq!(read(input), "");
                     picker_test::check(&mut a);
                     assert!(out.try_recv().is_err());
                     a.select(0);
@@ -2064,11 +2136,14 @@ pub unsafe fn run() {
                     let dc = GetDC(hw);
                     a.paint(dc, bounds.right, bounds.bottom);
                     ReleaseDC(hw, dc);
-                    a.send();
+                    a.send(false);
                     assert_eq!(out.try_recv().unwrap().text, "twitch draft");
                     assert!(other_out.try_recv().is_err());
                     replies::check(&mut a, &events, &other_out, &out);
+                    set(a.input, "");
                     scroll::check(&mut a, bounds.right, bounds.bottom);
+                    completion::check_shortcuts(a.input);
+                    pacing::check(&mut a, bounds.right, bounds.bottom);
                     DestroyWindow(hw);
                 } else {
                     a.tick()

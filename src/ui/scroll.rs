@@ -55,6 +55,8 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
 pub(super) struct Scroll {
     pub offset: f32,
     anchor: u64,
+    hold: Option<(Instant, Duration)>,
+    auto_return: bool,
     // The deadline stays fixed even when more messages arrive during the return.
     motion: Option<(Instant, Instant)>,
 }
@@ -63,10 +65,49 @@ impl Scroll {
         self.motion.is_some()
     }
     pub fn paused(&self) -> bool {
-        self.offset > 0. && !self.moving()
+        self.offset > 0. && !self.moving() && self.hold.is_none()
+    }
+    pub fn automatic(&self) -> bool {
+        self.hold.is_some() || self.auto_return
+    }
+    pub fn hold(&mut self, count: usize, ms: u64, hover: bool, now: Instant) {
+        self.offset = count as f32;
+        self.hold = Some((now, Duration::from_millis(if hover { 0 } else { ms })));
+    }
+    pub fn progress(&self, now: Instant) -> Option<f32> {
+        let (start, duration) = self.hold?;
+        if duration.is_zero() {
+            return Some(1.);
+        }
+        if duration < Duration::from_millis(300) {
+            return None;
+        }
+        Some(
+            (1. - now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32())
+                .max(0.),
+        )
+    }
+    pub fn release_if_due(&mut self, now: Instant, hover: bool) -> bool {
+        let Some((start, duration)) = self.hold else {
+            return false;
+        };
+        if hover {
+            self.hold = Some((start, Duration::ZERO));
+        } else if now >= start + duration {
+            self.resume(now);
+        }
+        true
     }
     pub fn resume(&mut self, now: Instant) {
-        if self.paused() {
+        if let Some((_, duration)) = self.hold.take() {
+            let ms = if !duration.is_zero() && duration.as_millis() < 300 {
+                140
+            } else {
+                300
+            };
+            self.motion = Some((now, now + Duration::from_millis(ms)));
+            self.auto_return = true;
+        } else if self.paused() {
             let duration = Duration::from_millis(240 + (self.offset.sqrt() * 38.).min(390.) as u64);
             self.motion = Some((now, now + duration));
         }
@@ -121,7 +162,7 @@ impl Room {
                 .rev()
                 .nth(next as usize)
                 .map_or(0, |l| l.seq),
-            motion: None,
+            ..Default::default()
         };
     }
     fn release_history(&mut self) {
@@ -145,7 +186,16 @@ impl Room {
             return;
         }
         let len = self.visible_len();
-        if self.scroll.paused() {
+        if self.scroll.hold.is_some() {
+            self.scroll.offset = if self.combined {
+                self.sources()
+                    .map(|s| s.lines.len())
+                    .sum::<usize>()
+                    .min(350)
+            } else {
+                self.lines.len()
+            } as f32;
+        } else if self.scroll.paused() {
             // Moderation can remove rows on either side of the reading position.
             let newer = |rows: &VecDeque<Line>| {
                 rows.len() - rows.partition_point(|l| l.seq <= self.scroll.anchor)

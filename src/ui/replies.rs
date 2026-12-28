@@ -81,6 +81,35 @@ impl Button {
     }
 }
 impl App {
+    pub(super) unsafe fn step_reply(&mut self, older: bool) {
+        let Some(room) = self.rooms.get(self.active) else {
+            return;
+        };
+        let current = room.reply.as_ref().map(|r| r.seq);
+        if !older && current.is_none() {
+            return;
+        }
+        let rows = room.visible();
+        let eligible = |line: &&&Line| {
+            line.origin.unwrap_or(room.site) == room.site
+                && Reply::from_line(line, room.site).is_some()
+        };
+        let next = if older {
+            rows.iter()
+                .rev()
+                .filter(eligible)
+                .find(|l| current.is_none_or(|id| l.seq < id))
+        } else {
+            rows.iter()
+                .filter(eligible)
+                .find(|l| current.is_some_and(|id| l.seq > id))
+        };
+        if let Some(l) = next {
+            self.start_reply(l.seq)
+        } else if !older {
+            self.cancel_reply();
+        }
+    }
     pub(super) unsafe fn start_reply(&mut self, seq: u64) {
         let Some(r) = self.rooms.get(self.active) else {
             return;
@@ -191,7 +220,7 @@ pub(super) unsafe fn check(
     a.paint(dc, 640, 410);
     assert!(a.reply_buttons.is_empty());
     assert!(a.rooms[0].reply.is_some());
-    a.send();
+    a.send(false);
     let reply = kick.try_recv().unwrap();
     assert_eq!(reply.parent.as_deref(), Some(id));
     assert_eq!(reply.text, "kick draft");

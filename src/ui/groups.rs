@@ -209,6 +209,9 @@ impl Room {
     }
     pub(super) fn poll(&mut self, active: bool, testing: bool, logins: &[Login; 3]) -> bool {
         let mut dirty = false;
+        if !active && self.scroll.automatic() {
+            self.live();
+        }
         if self.restore_mix && signed_in(logins) && !self.linked.is_empty() {
             self.restore_mix = false;
             self.combined = true;
