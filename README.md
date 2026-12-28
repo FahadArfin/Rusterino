@@ -6,13 +6,31 @@ A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GD
 
 ## Start
 
-Save Rusterino.exe in a writable folder and open it. The binary is unsigned. Choose Twitch or Kick, type a channel name and press Enter. For YouTube choose YouTube and paste a live watch URL after configuring the API. Join more channels for separate tabs. Close a tab with ×.
+Save `Rusterino.exe` in a writable folder and open it. The binary is unsigned. Click **+** or press **Ctrl+T** to add a channel. Choose Twitch or Kick, type a channel name and press **Enter**. For YouTube, [configure the API](#accounts) first, then paste a live watch URL.
 
-- Ctrl+T or Ctrl+L focuses the channel box. Ctrl+Tab switches tabs. Ctrl+W closes a tab.
-- Ctrl+wheel or Ctrl+plus/minus adjusts chat text and emotes. Ctrl+0 or clicking the percentage resets zoom.
-- Scroll or use Page Up to pause. End returns to live chat. Enter in the lower field sends a signed-in message.
-- Ordinary launches remember channels, selected tab and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts are kept in memory only.
-- New messages slide upward over 185 ms. Scrolling back pauses the motion.
+- **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions.
+- **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text and emote size. **Ctrl+0** resets zoom.
+- Scroll up or use **Page Up** to pause. **End** returns to live chat.
+- Open **Sign in** in the title bar to connect an account. Press **Enter** in the message field to send.
+- The eye shows the stream's viewer count when available, refreshed about once a minute. The people icon counts distinct accounts Rusterino has seen chatting in the last five minutes. That count starts fresh when you connect and may miss messages between polls. Click the signal icon for channel status.
+
+Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
+
+## Browse and insert emotes
+
+Click the **smiley** in the message field. The picker opens above your draft while chat continues. Switching channels changes the available emotes. Twitch and Kick load separate catalogs. YouTube chat uses the text supplied by the API and has no custom emote catalog yet.
+
+| To | Action |
+| --- | --- |
+| Find an emote | Search for any part of its name in **All**. In a Twitch channel, select **Twitch**, **7TV**, **BTTV** or **FFZ** to narrow the results. |
+| Preview | Hover over an emote to see its image, name and provider. Supported animations play within the memory budget. |
+| Insert | Click an emote to place its code at the cursor or replace selected text. **Shift+click** keeps the picker open for more. **Esc** closes it. |
+| Save a favorite | Right-click the emote or click the star in the preview. Repeat to remove it. |
+| Complete a name | Type a prefix such as `kap` or `:kap` in your draft. **Tab** cycles through matching codes and **Shift+Tab** cycles backward. |
+
+Selecting or completing an emote never sends the message. Review your draft and press **Enter** when ready. Some channel emotes require a subscription or other permissions even when their artwork is visible. Kick messages send emote names as text. We haven't verified how the official client displays those names after posting.
+
+**Favorites** and **Recently used** show only emotes available in the current channel. Rusterino stores identifiers for up to 128 favorites and 64 recent emotes in `%LOCALAPPDATA%\Rusterino\emote-library.json`. The recent row shows up to seven matches.
 
 ## Live Tab suggestions
 
@@ -30,13 +48,15 @@ The app counts each account's latest live message over six seconds. A suggestion
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Use **Accounts → Check for updates** to check immediately. Click **Update** beside the zoom controls to install and restart. Clear drafts first. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. It is not a publisher signature. The previous executable remains next to it with the suffix .previous.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open the account menu and select **Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The binary has no publisher signature. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 
 ## Accounts
 
-Choose **Accounts → API settings** to create and edit %LOCALAPPDATA%\Rusterino\providers.json. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use Accounts to sign in or reconnect. Access and refresh tokens are stored separately using Windows DPAPI for this user on this PC. The app attempts to renew expiring sessions. Revoked grants, provider policies, or a changed client ID may require signing in again. Sign out removes the saved login. Revoke grants on the provider website if needed.
+Open **Sign in** or **Accounts** in the title bar and choose **API settings** to edit `%LOCALAPPDATA%\Rusterino\providers.json`. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use the same menu to sign in or reconnect.
+
+Rusterino stores access and refresh tokens separately using Windows DPAPI for this user on this PC. The app attempts to renew expiring sessions. Revoked grants, provider policies, or a changed client ID may require signing in again. Signing out removes the saved login. Revoke grants on the provider website if needed.
 
 | Service | Setup |
 | --- | --- |
@@ -44,13 +64,15 @@ Choose **Accounts → API settings** to create and edit %LOCALAPPDATA%\Rusterino
 | Kick | Guest viewing uses an unofficial recent-message endpoint, polled every three seconds. Fast chats may skip messages. For sending, register your own [Kick app](https://kick.com/settings/developer) with redirect http://127.0.0.1:43897/callback. Set KICK_CLIENT_ID and KICK_CLIENT_SECRET. [OAuth with PKCE](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/generating-tokens-oauth2-flow.md) requests chat:write. Never distribute the app secret. |
 | YouTube | Enable YouTube Data API v3 in [Google Cloud](https://console.cloud.google.com/apis/credentials). Set YOUTUBE_API_KEY for public viewing or use a Desktop OAuth client with YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. Add your account as a test user if required. Login requests youtube.force-ssl for chat posting. The [loopback callback](https://developers.google.com/identity/protocols/oauth2/native-app) uses a random local port. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes quota and respects the server interval. |
 
-Signing in or reconnecting restarts the relevant feeds and clears their in-memory history. Twitch shows outgoing local echoes without server delivery confirmation. This prototype has been exercised with guest Twitch and Kick. OAuth, sending and the YouTube API still need account-backed validation.
+Signing in or reconnecting restarts the relevant feeds and can clear chat history. Twitch shows outgoing local echoes without server delivery confirmation. This prototype has been exercised with guest Twitch and Kick. OAuth, sending and the YouTube API still need account-backed validation.
 
 ## Design and limits
 
-[Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed the provider choices. [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names, and colors. Twitch channels also load global and channel 7TV, BetterTTV and FrankerFaceZ catalogs. Images are fetched on demand. Kick native emote markers are supported. Small GIF and animated WebP emotes play with a 4 MB shared budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet. Guest services can change without notice.
+[Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names and colors. Signed-in Twitch requests use Helix. Guest lookups use the public channel name with DecAPI for viewer counts and the public channel ID with `emotes.adamcy.pl` for native channel emotes. The app can also fall back to the public emote directory when Helix is unavailable. These third-party lookups receive no Twitch login token. Twitch channels also load global and channel catalogs from 7TV and BetterTTV, including FrankerFaceZ via BetterTTV. [Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed these choices. Guest services can change without notice.
 
-The app limits history to 350 messages per tab, eight tabs, 192 cached images and bounded worker queues. Working set varies with resolution, channel activity and emotes. A sub-50 MB target is a measurement goal, not a hard cap.
+The picker fetches images on demand for visible emotes. Small GIF and animated WebP emotes share a 4 MB budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
+
+The app limits history to 350 messages per tab, eight tabs, 192 cached images and bounded worker queues. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
 
 ## Build
 

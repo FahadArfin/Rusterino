@@ -1,6 +1,11 @@
-use crate::chat::*;
+use crate::{
+    catalog::{Entry, Provider},
+    chat::*,
+};
 use serde::Deserialize;
-use std::{collections::HashMap, sync::mpsc::SyncSender};
+use serde_json::Value;
+use std::sync::mpsc::SyncSender;
+
 #[derive(Deserialize, Default)]
 struct Seven {
     #[serde(default)]
@@ -12,69 +17,214 @@ struct Icon {
     id: String,
     name: String,
 }
-pub fn catalog(id: &str, tx: SyncSender<Event>) {
-    let mut map = HashMap::new();
-    for global in [true, false] {
-        if !global
-            && (id.parse::<u64>().is_err() || tx.send(Event::Emotes(HashMap::new())).is_err())
-        {
-            return;
+
+// Provider responses supply names and IDs only. Never fetch an arbitrary image URL
+// from a catalog, or let a catalog inject whitespace or commands into the composer.
+fn entry(provider: Provider, channel: bool, name: &str, id: &str) -> Option<Entry> {
+    if id.is_empty()
+        || id.len() > 96
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || name.is_empty()
+        || name.len() > 128
+        || name.starts_with('/')
+        || name.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    let url = match provider {
+        Provider::Twitch => {
+            format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/1.0")
         }
-        for ffz in [false, true] {
-            let base = if ffz { "frankerfacez/" } else { "" };
-            let path = if global {
-                "emotes/global".into()
-            } else {
-                format!("users/twitch/{id}")
-            };
-            if let Ok(v) = get(&format!("https://api.betterttv.net/3/cached/{base}{path}")) {
-                for rows in [&v, &v["sharedEmotes"], &v["channelEmotes"]] {
-                    for e in rows.as_array().into_iter().flatten() {
-                        let key = s(&e["code"]);
-                        if key.is_empty() {
-                            continue;
-                        }
-                        let url = if ffz {
-                            format!("https://cdn.betterttv.net/frankerfacez_emote/{}/1", e["id"])
-                        } else {
-                            format!("https://cdn.betterttv.net/emote/{}/1x", s(&e["id"]))
-                        };
-                        map.insert(key.to_owned(), url);
-                    }
-                }
-            }
-        }
-        if tx.send(Event::Emotes(std::mem::take(&mut map))).is_err() {
-            return;
-        }
-        let path = if global {
-            "emote-sets/global".into()
-        } else {
-            format!("users/twitch/{id}")
+        Provider::Seven => format!("https://cdn.7tv.app/emote/{id}/1x.webp"),
+        Provider::Bttv => format!("https://cdn.betterttv.net/emote/{id}/1x"),
+        Provider::Ffz => format!("https://cdn.betterttv.net/frankerfacez_emote/{id}/1"),
+        _ => return None,
+    };
+    Some(Entry {
+        name: name.to_owned(),
+        url,
+        provider,
+        channel,
+    })
+}
+
+fn twitch_entry(e: &Value, channel: bool) -> Option<Entry> {
+    // Helix returns a bare id. The public guest catalog provides Twitch CDN links.
+    let (name, id) = if let Some(id) = e["id"].as_str() {
+        (s(&e["name"]), id)
+    } else {
+        let path =
+            s(&e["urls"][0]["url"]).strip_prefix("https://static-cdn.jtvnw.net/emoticons/v2/")?;
+        (s(&e["code"]), path.split_once('/')?.0)
+    };
+    entry(Provider::Twitch, channel, name, id)
+}
+
+fn twitch(id: Option<&str>, login: &Login) -> Vec<Entry> {
+    let channel = id.is_some();
+    if !login.token.is_empty() && !login.client.is_empty() {
+        let url = match id {
+            Some(id) => format!("https://api.twitch.tv/helix/chat/emotes?broadcaster_id={id}"),
+            None => "https://api.twitch.tv/helix/chat/emotes/global".to_owned(),
         };
-        if let Ok(mut res) = HTTP.get(format!("https://7tv.io/v3/{path}")).call()
-            && let Ok(mut data) = res
-                .body_mut()
-                .with_config()
-                .limit(12_000_000)
-                .read_json::<Seven>()
+        if let Ok(mut res) = HTTP
+            .get(url)
+            .header("Client-Id", &login.client)
+            .header("Authorization", format!("Bearer {}", login.token))
+            .call()
+            && let Ok(body) = res.body_mut().read_json::<Value>()
+            && let Some(rows) = body["data"].as_array()
         {
-            if let Some(set) = data.emote_set.take() {
-                data = *set
-            }
-            for icon in data.emotes {
-                map.insert(
-                    icon.name,
-                    format!("https://cdn.7tv.app/emote/{}/1x.webp", icon.id),
-                );
-            }
-        }
-        if tx.send(Event::Emotes(std::mem::take(&mut map))).is_err() {
-            return;
+            return rows
+                .iter()
+                .filter_map(|e| twitch_entry(e, channel))
+                .collect();
         }
     }
+    // No authorization headers are sent outside Twitch.
+    let path = id
+        .map(|id| format!("channel/{id}"))
+        .unwrap_or_else(|| "global".into());
+    if let Ok(v) = get(&format!("https://emotes.adamcy.pl/v1/{path}/emotes/twitch"))
+        && let Some(rows) = v.as_array()
+    {
+        let list: Vec<_> = rows
+            .iter()
+            .filter_map(|e| twitch_entry(e, channel))
+            .collect();
+        if channel || !list.is_empty() {
+            return list;
+        }
+    }
+    if channel {
+        return Vec::new();
+    }
+    // A small usable set even when the guest directory is temporarily unavailable.
+    [
+        ("Kappa", "25"),
+        ("LUL", "425618"),
+        ("PogChamp", "305954156"),
+        ("HeyGuys", "30259"),
+        ("4Head", "354"),
+        ("Kreygasm", "41"),
+        ("ResidentSleeper", "245"),
+        ("SeemsGood", "64138"),
+        ("NotLikeThis", "58765"),
+        ("KappaPride", "55338"),
+        ("VoHiYo", "81274"),
+        ("CoolStoryBob", "123171"),
+    ]
+    .into_iter()
+    .filter_map(|(name, id)| entry(Provider::Twitch, false, name, id))
+    .collect()
+}
+
+fn seven(id: Option<&str>) -> Vec<Entry> {
+    let path = id
+        .map(|id| format!("users/twitch/{id}"))
+        .unwrap_or_else(|| "emote-sets/global".into());
+    let Ok(mut res) = HTTP.get(format!("https://7tv.io/v3/{path}")).call() else {
+        return Vec::new();
+    };
+    // 7TV channel responses can be several MB. Retain only enabled emote IDs and aliases.
+    let Ok(mut data) = res
+        .body_mut()
+        .with_config()
+        .limit(12_000_000)
+        .read_json::<Seven>()
+    else {
+        return Vec::new();
+    };
+    if let Some(set) = data.emote_set.take() {
+        data = *set
+    }
+    data.emotes
+        .into_iter()
+        .filter_map(|e| entry(Provider::Seven, id.is_some(), &e.name, &e.id))
+        .collect()
+}
+fn ffz_entry(e: &Value, channel: bool) -> Option<Entry> {
+    let id = e["id"].as_u64()?;
+    let mut icon = entry(Provider::Ffz, channel, s(&e["code"]), &id.to_string())?;
+    if e["animated"] == true {
+        icon.url = format!("https://cdn.betterttv.net/frankerfacez_emote/{id}/animated/1");
+    }
+    Some(icon)
+}
+
+fn betterttv(id: Option<&str>, ffz: bool) -> Vec<Entry> {
+    let base = if ffz { "frankerfacez/" } else { "" };
+    let path = id
+        .map(|id| format!("users/twitch/{id}"))
+        .unwrap_or_else(|| "emotes/global".into());
+    let Ok(v) = get(&format!("https://api.betterttv.net/3/cached/{base}{path}")) else {
+        return Vec::new();
+    };
+    [&v, &v["sharedEmotes"], &v["channelEmotes"]]
+        .into_iter()
+        .flat_map(|rows| rows.as_array().into_iter().flatten())
+        .filter_map(|e| {
+            if ffz {
+                ffz_entry(e, id.is_some())
+            } else {
+                entry(Provider::Bttv, id.is_some(), s(&e["code"]), s(&e["id"]))
+            }
+        })
+        .collect()
+}
+
+pub fn catalog(id: &str, tx: SyncSender<Event>, login: Login) {
+    // Each provider can publish immediately even if another service is slow.
+    // The payload is metadata only. The UI requests images for visible cells.
+    let room = id.parse::<u64>().ok().filter(|&n| n > 0).map(|_| id);
+    let publish = |load: &dyn Fn(Option<&str>) -> Vec<Entry>| {
+        for channel in std::iter::once(None).chain(room.map(Some)) {
+            let items = load(channel);
+            if !items.is_empty() && tx.send(Event::Emotes(items)).is_err() {
+                break;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| publish(&|id| twitch(id, &login)));
+        scope.spawn(|| publish(&|id| betterttv(id, true)));
+        scope.spawn(|| publish(&|id| betterttv(id, false)));
+        publish(&seven);
+    });
+}
+
+#[test]
+fn provider_metadata() {
+    let helix = serde_json::json!({"name":"Kappa","id":"25"});
+    let guest = serde_json::json!({"code":"Kappa","urls":[{"url":"https://static-cdn.jtvnw.net/emoticons/v2/25/default/light/1.0"}]});
+    let a = twitch_entry(&helix, false).unwrap();
+    let b = twitch_entry(&guest, true).unwrap();
+    assert_eq!(a.url, b.url);
+    assert!(!a.channel && b.channel);
+    assert_eq!(a.name, "Kappa");
+    assert!(entry(Provider::Seven, false, "Foo", "../../bad").is_none());
+    assert!(entry(Provider::Bttv, true, "two words", "12").is_none());
+    assert!(entry(Provider::Ffz, true, "/command", "12").is_none());
+    let invalid = serde_json::json!({"code":"Kappa","urls":[{"url":"https://example.org/25"}]});
+    assert!(twitch_entry(&invalid, false).is_none());
+    let mut ffz = serde_json::json!({"code":"fallDamage","id":739826,"animated":true});
+    assert!(
+        ffz_entry(&ffz, true)
+            .unwrap()
+            .url
+            .ends_with("/739826/animated/1")
+    );
+    ffz["animated"] = false.into();
+    assert!(ffz_entry(&ffz, true).unwrap().url.ends_with("/739826/1"));
 }
 pub struct Bitmap {
+    pub deferred: bool,
     pub w: i32,
     pub h: i32,
     frames: Vec<(u64, Vec<u8>)>,
@@ -84,12 +234,33 @@ pub struct Bitmap {
 use image::{AnimationDecoder, ImageDecoder};
 use std::sync::atomic::{AtomicUsize, Ordering};
 static EXTRA_BYTES: AtomicUsize = AtomicUsize::new(0);
+const MAX_ANIMATION_EDGE: u32 = 128;
+const EMOTE_FRAME_BUDGET: usize = 400_000;
+const SHARED_FRAME_BUDGET: usize = 4_000_000;
+
+// Full-size Kick emotes are often 112 or 128 px. Composite each frame at
+// source resolution before scaling, keeping only the preview-sized pixels.
+fn preview_frame(frame: image::Frame) -> image::DynamicImage {
+    let img = image::DynamicImage::ImageRgba8(frame.into_buffer());
+    if img.width() > 80 || img.height() > 40 {
+        img.thumbnail(80, 40)
+    } else {
+        img
+    }
+}
 impl Drop for Bitmap {
     fn drop(&mut self) {
         EXTRA_BYTES.fetch_sub(self.extra, Ordering::Relaxed);
     }
 }
 impl Bitmap {
+    pub fn discard_animation(&mut self) -> usize {
+        self.frames.truncate(1);
+        self.deferred = true;
+        let bytes = std::mem::take(&mut self.extra);
+        EXTRA_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        bytes
+    }
     pub fn animated(&self) -> bool {
         self.frames.len() > 1
     }
@@ -103,6 +274,7 @@ impl Bitmap {
         Self {
             w,
             h,
+            deferred: false,
             frames: vec![(100, pixels(img))],
             start: std::time::Instant::now(),
             extra: 0,
@@ -116,29 +288,50 @@ impl Bitmap {
             u64::from((n / d.max(1)).clamp(20, 10000))
         };
         let mut elapsed = delay(&first);
-        let mut out = Self::new(first.into_buffer().into());
+        let original = first.buffer().dimensions();
+        let mut out = Self::new(preview_frame(first));
         out.frames[0].0 = elapsed;
         let bytes = out.frames[0].1.len();
         for f in iter.take(89) {
             let Ok(f) = f else { break };
-            if f.buffer().dimensions() != (out.w as u32, out.h as u32)
-                || out.extra + bytes > 400_000
-                || EXTRA_BYTES
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                        (used + bytes <= 4_000_000).then_some(used + bytes)
-                    })
-                    .is_err()
+            if f.buffer().dimensions() != original || out.extra + bytes > EMOTE_FRAME_BUDGET {
+                break;
+            }
+            if EXTRA_BYTES
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                    (used + bytes <= SHARED_FRAME_BUDGET).then_some(used + bytes)
+                })
+                .is_err()
             {
+                out.deferred = true;
                 break;
             }
             out.extra += bytes;
             elapsed += delay(&f);
-            out.frames.push((elapsed, pixels(f.into_buffer().into())));
+            out.frames.push((elapsed, pixels(preview_frame(f))));
         }
         Some(out)
     }
 }
 pub fn fetch(url: &str) -> Option<Bitmap> {
+    // Share one high-resolution thumbnail between chat and the picker.
+    let larger = [
+        ("/1x.webp", "/2x.webp"),
+        ("/dark/1.0", "/dark/2.0"),
+        ("/1x", "/2x"),
+        ("/1", "/2"),
+    ]
+    .iter()
+    .find_map(|(end, replacement)| {
+        url.strip_suffix(end)
+            .map(|base| format!("{base}{replacement}"))
+    });
+    larger
+        .as_deref()
+        .and_then(fetch_exact)
+        .or_else(|| fetch_exact(url))
+}
+fn fetch_exact(url: &str) -> Option<Bitmap> {
     let data = HTTP
         .get(url)
         .call()
@@ -162,7 +355,7 @@ fn decode(data: &[u8]) -> Option<Bitmap> {
         let mut gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).ok()?;
         gif.set_limits(limits.clone()).ok()?;
         let (w, h) = gif.dimensions();
-        if w <= 96 && h <= 64 {
+        if w.max(h) <= MAX_ANIMATION_EDGE {
             return Bitmap::decode(gif.into_frames());
         }
     }
@@ -170,7 +363,7 @@ fn decode(data: &[u8]) -> Option<Bitmap> {
         let mut webp = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data)).ok()?;
         webp.set_limits(limits.clone()).ok()?;
         let (w, h) = webp.dimensions();
-        if w <= 96 && h <= 64 && webp.has_animation() {
+        if w.max(h) <= MAX_ANIMATION_EDGE && webp.has_animation() {
             return Bitmap::decode(webp.into_frames());
         }
     }
@@ -209,4 +402,64 @@ fn animation_budget_and_format() {
     assert_eq!(&b.frames[0].1[..4], &[0, 12, 255, 255]);
     assert_eq!(b.extra, 1024);
     assert!(decode(b"invalid").is_none());
+}
+
+#[test]
+fn large_gif_preserves_animation_and_respects_frame_budget() {
+    let mut data = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut data);
+        for red in [255, 0] {
+            let frame = image::RgbaImage::from_pixel(112, 112, image::Rgba([red, 0, 0, 255]));
+            encoder.encode_frame(image::Frame::new(frame)).unwrap();
+        }
+    }
+    let gif = decode(&data).unwrap();
+    assert_eq!((gif.w, gif.h), (40, 40));
+    assert!(gif.animated());
+    assert_eq!(gif.extra, 40 * 40 * 4);
+    assert_eq!(&gif.frames[0].1[..4], &[0, 0, 255, 255]);
+    assert_eq!(&gif.frames[1].1[..4], &[0, 0, 0, 255]);
+    let frames = image::Frames::new(Box::new(
+        (0..90).map(|_| Ok(image::Frame::new(image::RgbaImage::new(80, 40)))),
+    ));
+    let long = Bitmap::decode(frames).unwrap();
+    assert!(long.animated());
+    assert!(long.extra <= EMOTE_FRAME_BUDGET);
+    assert!(long.extra + 80 * 40 * 4 > EMOTE_FRAME_BUDGET);
+}
+
+#[test]
+fn animated_webp_128px_scales_each_frame_and_keeps_delays() {
+    // Wrap two lossless frames in a small animated WebP container. No CDN
+    // or external fixture is required for this regression test.
+    fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+        out.extend(tag);
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        if !body.len().is_multiple_of(2) {
+            out.push(0)
+        }
+    }
+    let mut body = b"WEBP".to_vec();
+    chunk(&mut body, b"VP8X", &[2, 0, 0, 0, 127, 0, 0, 127, 0, 0]);
+    chunk(&mut body, b"ANIM", &[0; 6]);
+    for (red, delay) in [(120, 40), (240, 90)] {
+        let mut still = Vec::new();
+        let rgba = image::RgbaImage::from_pixel(128, 128, image::Rgba([red, 0, 0, 255]));
+        image::codecs::webp::WebPEncoder::new_lossless(&mut still)
+            .encode(&rgba, 128, 128, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 127, 0, 0, 127, 0, 0, delay, 0, 0, 2];
+        frame.extend(&still[12..]);
+        chunk(&mut body, b"ANMF", &frame);
+    }
+    let mut data = Vec::new();
+    chunk(&mut data, b"RIFF", &body);
+    let img = decode(&data).unwrap();
+    assert_eq!((img.w, img.h), (40, 40));
+    assert_eq!(img.frames.len(), 2);
+    assert_eq!((img.frames[0].0, img.frames[1].0), (40, 130));
+    assert_eq!(&img.frames[0].1[..4], &[0, 0, 120, 255]);
+    assert_eq!(&img.frames[1].1[..4], &[0, 0, 240, 255]);
 }

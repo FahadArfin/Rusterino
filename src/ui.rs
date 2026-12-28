@@ -1,10 +1,19 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+mod cache;
+mod chrome;
+mod completion;
+mod glyph;
+mod grid;
+mod picker;
+mod picker_test;
+mod tabs;
 use crate::{
     auth,
     chat::*,
     emotes::{self, Bitmap},
     selection::{self, History, Point, Range, Selection, Span},
 };
+use cache::Cache;
 use std::{
     collections::{HashMap, VecDeque},
     ptr::{null, null_mut},
@@ -18,13 +27,22 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-const BG: u32 = 0x15161b;
-const PANEL: u32 = 0x202128;
-const FIELD: u32 = 0x30313c;
+const BG: u32 = 0x0b0b0d;
+const PANEL: u32 = 0x1b1b1f;
+const FIELD: u32 = 0x151517;
 const MUTED: u32 = 0xa7aabb;
 const WHITE: u32 = 0xf1f1f6;
-const ACCENT: u32 = 0xb49aff;
-const COLORS: [u32; 3] = [ACCENT, 0x69e577, 0xff797d];
+const ACCENT: u32 = 0xff893d;
+const COLORS: [u32; 3] = [0xb995ff, 0x69e577, 0xff797d];
+unsafe fn round(dc: HDC, x: i32, y: i32, w: i32, h: i32, r: i32, fill: u32, border: u32) {
+    let oldbrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    let oldpen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, rgb(fill));
+    SetDCPenColor(dc, rgb(border));
+    RoundRect(dc, x, y, x + w, y + h, 2 * r, 2 * r);
+    SelectObject(dc, oldbrush);
+    SelectObject(dc, oldpen);
+}
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -198,6 +216,7 @@ unsafe fn draw_preview(input: HWND, dc: HDC) {
     });
     RestoreDC(dc, saved);
 }
+thread_local! {static PLACEHOLDER:std::cell::RefCell<String>=std::cell::RefCell::new("Message".into());}
 unsafe extern "system" fn composer_proc(
     input: HWND,
     m: u32,
@@ -208,18 +227,44 @@ unsafe extern "system" fn composer_proc(
 ) -> isize {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
     let result = DefSubclassProc(input, m, w, l);
-    if m == WM_PAINT && PREVIEW.with_borrow(|p| p.offered.is_some()) {
+    if m == WM_PAINT && GetWindowTextLengthW(input) == 0 {
         let dc = GetDC(input);
-        draw_preview(input, dc);
+        if _id == 1 && PREVIEW.with_borrow(|p| p.offered.is_some()) {
+            draw_preview(input, dc)
+        } else {
+            let mut r = RECT::default();
+            GetClientRect(input, &mut r);
+            let saved = SaveDC(dc);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SelectObject(dc, SendMessageW(input, WM_GETFONT, 0, 0) as HFONT);
+            PLACEHOLDER.with_borrow(|s| {
+                label(
+                    dc,
+                    4,
+                    0,
+                    r.right - 6,
+                    r.bottom,
+                    match _id {
+                        1 => s,
+                        2 => "Search emotes",
+                        _ => "Channel or live URL",
+                    },
+                    0x96969e,
+                    false,
+                )
+            });
+            RestoreDC(dc, saved);
+        }
         ReleaseDC(input, dc);
     }
     result
 }
 struct Room {
+    catalog: crate::catalog::Catalog,
+    metrics: crate::metrics::Metrics,
     dismissed: Option<String>,
     sequence: u64,
     glide: Glide,
-    striped: bool,
     site: Site,
     name: String,
     lines: VecDeque<Line>,
@@ -254,8 +299,9 @@ impl Room {
         Self {
             glide: Glide::default(),
             sequence: 0,
+            catalog: Default::default(),
+            metrics: Default::default(),
             dismissed: None,
-            striped: false,
             site,
             name,
             lines: Default::default(),
@@ -282,6 +328,9 @@ impl Room {
             dirty = true;
             match e {
                 Event::Chat(mut l) => {
+                    if !l.icons.is_empty() {
+                        self.catalog.observe(&l.icons, self.site);
+                    }
                     self.sequence += 1;
                     l.seq = self.sequence;
                     if active && self.offset == 0 {
@@ -289,7 +338,6 @@ impl Room {
                     }
                     self.lines.push_back(l);
                     if self.lines.len() > 350 {
-                        self.striped = !self.striped;
                         self.lines.pop_front();
                     }
                     if self.offset > 0 {
@@ -300,7 +348,12 @@ impl Room {
                     }
                 }
                 Event::Status(t) => self.status = t,
-                Event::Emotes(m) => self.icons.extend(m),
+                Event::Emotes(m) => {
+                    for e in &m {
+                        self.icons.insert(e.name.clone(), e.url.clone());
+                    }
+                    self.catalog.extend(m);
+                }
                 Event::Remove(id) => self.lines.retain(|l| l.id != id),
                 Event::Clear(name) => self
                     .lines
@@ -308,55 +361,6 @@ impl Room {
             }
         }
         self.offset = self.offset.min(self.lines.len().saturating_sub(1));
-        dirty
-    }
-}
-type Images = HashMap<String, Option<Bitmap>>;
-struct Cache {
-    map: Images,
-    order: VecDeque<String>,
-    queue: SyncSender<String>,
-    rx: Receiver<(String, Option<Bitmap>)>,
-}
-impl Cache {
-    fn new() -> Self {
-        let (queue, jobs) = sync_channel::<String>(64);
-        let (tx, rx) = sync_channel(32);
-        thread::spawn(move || {
-            for url in jobs {
-                let img = emotes::fetch(&url);
-                if tx.send((url, img)).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            map: Default::default(),
-            order: Default::default(),
-            queue,
-            rx,
-        }
-    }
-    fn get(&mut self, url: &str) -> Option<&Bitmap> {
-        if !self.map.contains_key(url) && self.queue.try_send(url.into()).is_ok() {
-            if self.order.len() >= 192
-                && let Some(key) = self.order.pop_front()
-            {
-                self.map.remove(&key);
-            }
-            self.order.push_back(url.into());
-            self.map.insert(url.into(), None);
-        }
-        self.map.get(url)?.as_ref()
-    }
-    fn tick(&mut self) -> bool {
-        let mut dirty = false;
-        for (url, b) in self.rx.try_iter() {
-            if let Some(slot) = self.map.get_mut(&url) {
-                *slot = b;
-                dirty = true
-            }
-        }
         dirty
     }
 }
@@ -396,7 +400,13 @@ struct App {
     pending: bool,
     notice: String,
     last: Instant,
-    first_tab: usize,
+    search: HWND,
+    picker: picker::Picker,
+    completion: completion::Completion,
+    library: crate::library::Library,
+    joining: bool,
+    body_font: HFONT,
+    title_font: HFONT,
     testing: bool,
     animating: bool,
 }
@@ -410,8 +420,9 @@ impl App {
         self.update()
     }
     unsafe fn resize(&self, w: i32, h: i32) {
-        MoveWindow(self.channel, 126, 16, (w - 334).max(30), 23, 1);
-        MoveWindow(self.input, 22, h - 45, (w - 138).max(50), 24, 1);
+        MoveWindow(self.channel, 138, 51, (w - 277).max(30), 24, 1);
+        MoveWindow(self.input, 27, h - 51, (w - 95).max(50), 26, 1);
+        self.place_search(w, h);
     }
     unsafe fn zoom(&mut self, n: i32) {
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -425,6 +436,10 @@ impl App {
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
+        self.completion = Default::default();
+        self.joining = false;
+        ShowWindow(self.channel, SW_HIDE);
+        self.picker.dirty = true;
         offer(self.input, None);
         self.next_preview = Instant::now();
         self.selection = Selection::default();
@@ -439,11 +454,19 @@ impl App {
             self.provider = r.site as usize;
             r.unread = 0;
             set(self.input, &r.draft);
+            PLACEHOLDER.with_borrow_mut(|s| *s = format!("Message #{}", r.name));
+            InvalidateRect(self.input, null(), 1);
             set(self.channel, &r.name);
-            SetFocus(self.input);
+            if self.picker.open {
+                self.filter_picker(None);
+                SetFocus(self.search);
+            } else {
+                SetFocus(self.input);
+            }
         } else {
+            self.close_picker();
             set(self.input, "");
-            SetFocus(self.channel);
+            self.start_join();
         }
         self.update()
     }
@@ -511,7 +534,18 @@ impl App {
             self.say("Message too long • 450 bytes maximum");
             return;
         }
-        if r.cmd.try_send(t.into()).is_ok() {
+        let msg = if r.site == Site::Kick {
+            crate::kick_emotes::outbound(t, &r.icons)
+        } else {
+            t.to_owned()
+        };
+        if r.cmd.try_send(msg).is_ok() {
+            for name in t.split_whitespace().take(25) {
+                if let Some(e) = r.catalog.items.iter().find(|e| e.name == name) {
+                    self.library.used(e);
+                }
+            }
+            self.picker.dirty = true;
             self.history.reset();
             set(self.input, "")
         } else {
@@ -603,7 +637,6 @@ impl App {
                     next.lines = std::mem::take(&mut r.lines);
                     next.sequence = r.sequence;
                     next.offset = r.offset;
-                    next.striped = r.striped;
                 }
                 *r = next;
             }
@@ -726,10 +759,11 @@ impl App {
             match a {
                 Account::Checked(result, manual) => match result {
                     Ok(Some(r)) => {
+                        let number = r.number;
                         self.release = Some(r);
                         dirty = true;
                         if manual {
-                            self.say("Update available")
+                            self.say(&format!("Update 0.2.{number} available"))
                         }
                     }
                     Ok(None) if manual => self.say("You have the latest build"),
@@ -797,7 +831,15 @@ impl App {
             dirty = true
         }
         for (i, r) in self.rooms.iter_mut().enumerate() {
-            dirty |= r.tick(self.active == i)
+            dirty |= r.tick(self.active == i);
+            if !self.testing {
+                dirty |= r
+                    .metrics
+                    .tick(r.site, &r.name, &self.logins[r.site as usize], &r.lines);
+            }
+        }
+        if self.picker.open {
+            self.refresh_picker();
         }
         let now = Instant::now();
         if now >= self.next_preview {
@@ -823,6 +865,7 @@ impl App {
     }
 
     unsafe fn paint(&mut self, screen: HDC, w: i32, h: i32) {
+        self.cache.begin_frame();
         if w <= 0 || h <= 0 {
             return;
         }
@@ -832,71 +875,37 @@ impl App {
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, self.small);
         rect(dc, 0, 0, w, h, BG);
-        rect(dc, 0, 0, w, 54, PANEL);
-        rect(dc, 12, 10, 98, 34, FIELD);
-        label(
+        chrome::paint(
             dc,
-            12,
-            10,
-            98,
-            34,
-            &format!("{:?}  ▾", SITES[self.provider]),
-            COLORS[self.provider],
-            true,
+            w,
+            self.logins.iter().any(|l| !l.token.is_empty()),
+            self.release.is_some(),
+            self.downloading,
         );
-        rect(dc, 118, 10, w - 318, 34, FIELD);
-        rect(dc, w - 192, 10, 68, 34, ACCENT);
-        label(dc, w - 192, 10, 68, 34, "Join", BG, true);
-        label(dc, w - 119, 10, 111, 34, "Accounts  ▾", WHITE, true);
-        let visible = ((w - 12) / 154).max(1) as usize;
-        self.first_tab = self
-            .first_tab
-            .min(self.active)
-            .min(self.rooms.len().saturating_sub(visible))
-            .max((self.active + 1).saturating_sub(visible));
-        for (n, r) in self
-            .rooms
-            .iter()
-            .enumerate()
-            .skip(self.first_tab)
-            .take(visible)
-        {
-            let x = 8 + 154 * (n - self.first_tab) as i32;
-            let c = COLORS[r.site as usize];
-            if n == self.active {
-                rect(dc, x, 58, 151, 35, PANEL);
-                rect(dc, x, 91, 151, 2, c)
-            }
-            let mut title = format!("#{}", r.name);
-            if r.unread > 0 {
-                title = format!("{}  {title}", r.unread.min(999))
-            }
-            label(dc, x + 10, 58, 110, 33, &title, c, false);
-            label(dc, x + 121, 58, 29, 33, "×", MUTED, true);
-        }
-        if self.rooms.len() > visible {
-            label(dc, w - 38, 59, 35, 32, "☰", WHITE, true)
+        SelectObject(dc, self.small);
+        if self.joining {
+            round(dc, 12, 42, 110, 39, 9, PANEL, 0x48484c);
+            label(
+                dc,
+                12,
+                42,
+                110,
+                39,
+                &format!("{:?}  ▾", SITES[self.provider]),
+                COLORS[self.provider],
+                true,
+            );
+            round(dc, 128, 42, w - 254, 39, 9, FIELD, 0x535357);
+            round(dc, w - 118, 42, 74, 39, 9, 0x412211, ACCENT);
+            label(dc, w - 118, 42, 74, 39, "Join", 0xffbc90, true);
+            glyph::close(dc, w - 22, 62, 8, WHITE);
+        } else {
+            tabs::paint(dc, w, &self.rooms, self.active, self.small);
         }
         self.animating = false;
         self.selection.spans.clear();
-        let mut status = "Choose a service and join a channel".to_owned();
-        let mut action = "Join";
+        let mut status = String::new();
         if let Some(r) = self.rooms.get_mut(self.active) {
-            let login = &self.logins[r.site as usize];
-            action = if login.token.is_empty() {
-                "Sign in"
-            } else {
-                "Send"
-            };
-            let who = if login.name.is_empty() {
-                "Guest"
-            } else {
-                &login.name
-            };
-            status = format!("{:?}   •   {}   •   {who}", r.site, r.status);
-            if !r.icons.is_empty() {
-                status.push_str(&format!("   •   {} emotes", r.icons.len()))
-            }
             if r.offset > 0 {
                 status = "Paused   •   Click here or press End to resume".into()
             }
@@ -917,15 +926,19 @@ impl App {
                 )
             }
             let saved = SaveDC(dc);
-            IntersectClipRect(dc, 0, 94, w, h - 92);
-            let mut bottom = h - 96;
+            IntersectClipRect(dc, 0, 94, w, h - 74);
+            let mut bottom = h - 79;
             let mut rows = Vec::new();
             let mut added = 0;
             let cap = (self.size + 15) * 4;
-            for (i, l) in r.lines.iter().enumerate().rev().skip(r.offset) {
+            for l in r.lines.iter().rev().skip(r.offset) {
                 let lineh = self.size + 9;
                 let mut spans = Vec::new();
-                let mut x = 14;
+                let mut x = if l.moderator || l.subscriber {
+                    14 + self.size
+                } else {
+                    14
+                };
                 let mut row = 0;
                 let mut name = l.name.clone();
                 if !name.is_empty() {
@@ -971,7 +984,7 @@ impl App {
                     added += height
                 }
                 bottom -= height;
-                rows.push((i, l, bottom, height, spans));
+                rows.push((l, bottom, height, spans));
                 if bottom + cap < 94 {
                     break;
                 }
@@ -985,17 +998,42 @@ impl App {
             }
             let shift = self.frozen_shift;
             let lineh = self.size + 9;
-            for (i, l, base, height, spans) in rows {
+            for (l, base, height, spans) in rows {
                 let bottom = base + shift;
-                if bottom >= h - 92 {
+                if bottom >= h - 74 {
                     continue;
                 }
-                if (i % 2 == 0) != r.striped {
-                    rect(dc, 0, bottom, w, height, 0x1a1b21)
+                if l.text.split_whitespace().any(|word| {
+                    word.strip_prefix('@').is_some_and(|name| {
+                        name.trim_end_matches([',', ':'])
+                            .eq_ignore_ascii_case(&r.name)
+                    })
+                }) {
+                    rect(dc, 0, bottom, w, height, 0x24170f);
+                    rect(dc, 7, bottom, 3, height, ACCENT)
+                }
+                let badge = (self.size * 2 / 5).max(5);
+                if l.moderator {
+                    glyph::sword(
+                        dc,
+                        14 + self.size / 2,
+                        bottom + 3 + lineh / 2,
+                        badge,
+                        0x64e680,
+                    )
+                } else if l.subscriber {
+                    glyph::star(
+                        dc,
+                        14 + self.size / 2,
+                        bottom + 3 + lineh / 2,
+                        badge,
+                        0xd09cff,
+                        true,
+                    )
                 }
                 for (index, (x, row, width, word, bold, url)) in spans.into_iter().enumerate() {
                     let y = bottom + 3 + row * lineh;
-                    if y + lineh < 94 || y >= h - 92 {
+                    if y + lineh < 94 || y >= h - 74 {
                         continue;
                     }
                     let point = Point(l.seq, index + usize::from(l.name.is_empty()));
@@ -1032,8 +1070,18 @@ impl App {
                             [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9]
                                 [l.name.bytes().map(usize::from).sum::<usize>() % 5]
                         } else {
-                            l.color | 0x505050
+                            let [_, red, green, blue] = l.color.to_be_bytes();
+                            let brightness = (red as u32 * 3 + green as u32 * 6 + blue as u32) / 10;
+                            let lift = 145u32.saturating_sub(brightness) as u8;
+                            u32::from_be_bytes([
+                                0,
+                                red.saturating_add(lift),
+                                green.saturating_add(lift),
+                                blue.saturating_add(lift),
+                            ])
                         }
+                    } else if word.starts_with('@') {
+                        ACCENT
                     } else if l.name.is_empty() {
                         MUTED
                     } else {
@@ -1071,53 +1119,36 @@ impl App {
                 true,
             );
         }
-        rect(dc, 0, h - 92, w, 92, PANEL);
         SelectObject(dc, self.small);
-        label(
+        let notice = if !self.notice.is_empty() {
+            &self.notice
+        } else {
+            &status
+        };
+        if !notice.is_empty() && !self.picker.open {
+            round(dc, 12, h - 109, w - 24, 30, 7, 0x232326, 0x47474b);
+            label(dc, 22, h - 109, w - 44, 30, notice, 0xffc094, false);
+        }
+        round(
             dc,
-            14,
-            h - 92,
-            w - if self.release.is_some() { 283 } else { 158 },
-            32,
-            if self.notice.is_empty() {
-                &status
-            } else {
-                &self.notice
-            },
-            if self.notice.is_empty() {
-                MUTED
-            } else {
-                0xffc77b
-            },
-            false,
+            12,
+            h - 67,
+            w - 24,
+            56,
+            12,
+            FIELD,
+            if self.picker.open { 0x996040 } else { 0x636367 },
         );
-        if let Some(r) = &self.release {
-            rect(dc, w - 263, h - 89, 122, 26, ACCENT);
-            label(
-                dc,
-                w - 263,
-                h - 89,
-                122,
-                26,
-                &if self.downloading {
-                    "Updating…".into()
-                } else {
-                    format!("Update 0.2.{}", r.number)
-                },
-                BG,
-                true,
-            )
+        glyph::smile(
+            dc,
+            w - 41,
+            h - 39,
+            12,
+            if self.picker.open { ACCENT } else { WHITE },
+        );
+        if self.picker.open {
+            self.draw_picker(dc, w, h);
         }
-        for (x, n, t) in [
-            (w - 135, 36, "−".to_string()),
-            (w - 99, 58, format!("{}%", self.size * 100 / 16)),
-            (w - 41, 36, "+".to_string()),
-        ] {
-            label(dc, x, h - 92, n, 32, &t, WHITE, true)
-        }
-        rect(dc, 12, h - 54, w - 116, 41, FIELD);
-        rect(dc, w - 96, h - 54, 84, 41, ACCENT);
-        label(dc, w - 96, h - 54, 84, 41, action, BG, true);
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, prev);
         DeleteObject(bmp);
@@ -1127,7 +1158,80 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
         let (w, h) = (r.right, r.bottom);
-        if (94..h - 92).contains(&y) {
+        if y < 32 {
+            match chrome::click(self.hw, x, y, self.release.is_some()) {
+                1 => self.accounts(),
+                2 => self.begin_update(),
+                _ => {}
+            }
+            return;
+        }
+        if y < 94 {
+            if self.joining {
+                if x < 126 {
+                    let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 82);
+                    if n > 0 {
+                        self.provider = n - 1;
+                        SetFocus(self.channel);
+                        self.update()
+                    }
+                } else if x >= w - 44 {
+                    self.cancel_join()
+                } else if x >= w - 123 {
+                    self.join()
+                }
+            } else {
+                match tabs::hit(w, &self.rooms, self.active, x) {
+                    tabs::Action::Select(i) => self.select(i),
+                    tabs::Action::Add => self.start_join(),
+                    tabs::Action::More => {
+                        let items = self
+                            .rooms
+                            .iter()
+                            .map(|r| format!("{:?} • {}", r.site, r.name))
+                            .collect::<Vec<_>>();
+                        let n = self.menu(&items, w - 200, 86);
+                        if n > 0 {
+                            self.select(n - 1)
+                        }
+                    }
+                    tabs::Action::Status => self.show_status(),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if y >= h - 74 {
+            if x >= w - 69 {
+                if self.picker.open {
+                    self.close_picker()
+                } else {
+                    self.open_picker()
+                }
+            } else {
+                self.close_picker();
+                SetFocus(self.input);
+            }
+            return;
+        }
+        if self.picker.open {
+            if !self.picker_click(x, y, false) {
+                self.close_picker()
+            }
+            return;
+        }
+        if y >= h - 110
+            && (!self.notice.is_empty()
+                || self.rooms.get(self.active).is_some_and(|r| r.offset > 0))
+        {
+            self.notice.clear();
+            if let Some(r) = self.rooms.get_mut(self.active) {
+                r.offset = 0;
+            }
+            self.update();
+            return;
+        }
+        {
             self.notice.clear();
             self.selection.text.clear();
             self.selection.range = None;
@@ -1140,61 +1244,47 @@ impl App {
                 }
             }
             self.update();
-        } else if y < 54 {
-            if x < 115 {
-                let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 47);
-                if n > 0 {
-                    self.provider = n - 1;
-                    set(self.channel, "");
-                    SetFocus(self.channel);
-                    self.update()
+        }
+    }
+    unsafe fn show_status(&mut self) {
+        if let Some(r) = self.rooms.get(self.active) {
+            self.say(&format!(
+                "{}   •   {} viewers   •   {} chatters (5 min)   •   {} emotes",
+                r.status,
+                r.metrics
+                    .viewers
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "–".into()),
+                r.metrics.chatters,
+                r.catalog.items.len()
+            ))
+        }
+    }
+    unsafe fn start_join(&mut self) {
+        self.close_picker();
+        self.joining = true;
+        set(self.channel, "");
+        ShowWindow(self.channel, SW_SHOW);
+        SetFocus(self.channel);
+        self.update()
+    }
+    unsafe fn cancel_join(&mut self) {
+        self.joining = false;
+        ShowWindow(self.channel, SW_HIDE);
+        SetFocus(self.input);
+        self.update()
+    }
+    unsafe fn secondary(&mut self, x: i32, y: i32, middle: bool) {
+        if (32..94).contains(&y) && !self.joining {
+            if let tabs::Action::Select(i) = tabs::hit(self.width(), &self.rooms, self.active, x) {
+                if middle || self.menu(&[format!("Close #{}", self.rooms[i].name)], x, y) == 1 {
+                    self.close(i)
                 }
-            } else if x > w - 122 {
-                self.accounts()
-            } else if x > w - 200 {
-                self.join()
             }
-        } else if y < 94 {
-            if x >= w - 38 && self.rooms.len() > ((w - 12) / 154) as usize {
-                let n = self.menu(
-                    &self
-                        .rooms
-                        .iter()
-                        .map(|r| format!("{:?} • {}", r.site, r.name))
-                        .collect::<Vec<_>>(),
-                    w - 180,
-                    90,
-                );
-                if n > 0 {
-                    self.select(n - 1)
-                }
-            } else if x >= 8 {
-                let i = self.first_tab + ((x - 8) / 154) as usize;
-                if i < self.rooms.len() {
-                    if (x - 8) % 154 >= 121 {
-                        self.close(i)
-                    } else {
-                        self.select(i)
-                    }
-                }
-            }
-        } else if y >= h - 58 && x > w - 102 {
-            self.send()
-        } else if y >= h - 92 && y < h - 58 {
-            if x >= w - 135 {
-                self.zoom(if x < w - 99 {
-                    self.size - 1
-                } else if x < w - 41 {
-                    16
-                } else {
-                    self.size + 1
-                })
-            } else if self.release.is_some() && (w - 263..w - 141).contains(&x) {
-                self.begin_update()
-            } else if let Some(r) = self.rooms.get_mut(self.active) {
-                r.offset = 0;
-                self.update()
-            }
+        } else if self.picker.open {
+            self.picker_click(x, y, true);
+        } else if !middle {
+            self.context(x, y)
         }
     }
     unsafe fn scroll(&mut self, d: i32) {
@@ -1240,7 +1330,7 @@ impl App {
     unsafe fn context(&mut self, x: i32, y: i32) {
         let mut bounds = RECT::default();
         GetClientRect(self.hw, &mut bounds);
-        if !(94..bounds.bottom - 92).contains(&y) {
+        if !(94..bounds.bottom - 74).contains(&y) {
             return;
         }
         let Some(p) = self.selection.hit(x, y) else {
@@ -1299,6 +1389,23 @@ impl App {
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
+        if self.picker.open && (!ctrl || k == 27) {
+            if focus == self.search || k == 27 {
+                return self.picker_key(k);
+            }
+        }
+        if self.joining && k == 27 {
+            self.cancel_join();
+            return true;
+        }
+        if ctrl && k == 69 {
+            if self.picker.open {
+                self.close_picker()
+            } else {
+                self.open_picker()
+            }
+            return true;
+        }
         match (ctrl, k) {
             (false, 27) if focus == self.input && PREVIEW.with_borrow(|p| p.painted) => {
                 if let Some(room) = self.rooms.get_mut(self.active) {
@@ -1340,10 +1447,7 @@ impl App {
             (true, 187 | 107) => self.zoom(self.size + 1),
             (true, 189 | 109) => self.zoom(self.size - 1),
             (true, 48 | 96) => self.zoom(16),
-            (true, 84 | 76) => {
-                SetFocus(self.channel);
-                SendMessageW(self.channel, 0xb1, 0, -1);
-            }
+            (true, 84 | 76) => self.start_join(),
             (true, 87) => self.close(self.active),
             (true, 9) if !self.rooms.is_empty() => {
                 self.select((self.active + 1) % self.rooms.len())
@@ -1353,11 +1457,11 @@ impl App {
                 {
                     return true;
                 }
-                SetFocus(if GetFocus() == self.channel {
-                    self.input
+                if focus == self.input && GetWindowTextLengthW(self.input) > 0 {
+                    self.complete_emote(GetKeyState(16) < 0);
                 } else {
-                    self.channel
-                });
+                    SetFocus(self.input);
+                }
             }
             (_, 33) => self.scroll(10),
             (_, 34) => self.scroll(-10),
@@ -1371,6 +1475,9 @@ impl App {
 }
 
 unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
+    if let Some(result) = chrome::message(hw, m, w, l) {
+        return result;
+    }
     match m {
         WM_ERASEBKGND => return 1,
         WM_COMMAND if w >> 16 == 0x300 && l != 0 => {
@@ -1379,6 +1486,7 @@ unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
             if GetDlgCtrlID(l as HWND) == 101 {
                 offer(l as HWND, None)
             }
+            InvalidateRect(l as HWND, null(), 1);
         }
         WM_CTLCOLOREDIT => {
             let dc = w as HDC;
@@ -1467,8 +1575,19 @@ pub unsafe fn run() {
         SendMessageW(e, 0xc5, 900, 0);
         e
     };
-    let channel = edit("Channel or live URL");
+    let channel = edit("");
+    let search = edit("");
+    ShowWindow(search, SW_HIDE);
+    ShowWindow(channel, SW_HIDE);
+    let body_font = font(17, false);
+    let title_font = font(19, true);
+    let field_font = font(19, false);
+    SendMessageW(search, WM_SETFONT, body_font as usize, 1);
+    SendMessageW(search, 0xc5, 80, 0);
+    windows_sys::Win32::UI::Shell::SetWindowSubclass(search, Some(composer_proc), 2, 0);
+    windows_sys::Win32::UI::Shell::SetWindowSubclass(channel, Some(composer_proc), 3, 0);
     let input = edit("");
+    SendMessageW(input, WM_SETFONT, field_font as usize, 1);
     SetWindowLongPtrW(input, GWLP_ID, 101);
     assert_ne!(
         windows_sys::Win32::UI::Shell::SetWindowSubclass(input, Some(composer_proc), 1, 0),
@@ -1504,7 +1623,17 @@ pub unsafe fn run() {
         pending: false,
         notice: String::new(),
         last: Instant::now(),
-        first_tab: 0,
+        picker: Default::default(),
+        search,
+        body_font,
+        title_font,
+        joining: false,
+        library: if testing {
+            Default::default()
+        } else {
+            crate::library::Library::load()
+        },
+        completion: Default::default(),
         testing,
         animating: false,
     });
@@ -1550,8 +1679,11 @@ pub unsafe fn run() {
     if !testing {
         ShowWindow(hw, SW_SHOW);
         UpdateWindow(hw);
-        SetFocus(channel);
-        SendMessageW(channel, 0xb1, 0, -1);
+        if a.rooms.is_empty() {
+            a.start_join()
+        } else {
+            SetFocus(input);
+        }
     }
     SetTimer(hw, 1, 80, None);
     let mut msg = MSG::default();
@@ -1559,10 +1691,9 @@ pub unsafe fn run() {
         match msg.message {
             WM_TIMER if msg.hwnd == hw => {
                 if a.testing {
-                    let height = bounds.bottom;
-                    a.click(bounds.right - 20, height - 75);
+                    a.zoom(17);
                     assert_eq!(a.size, 17);
-                    a.click(bounds.right - 80, height - 75);
+                    a.zoom(16);
                     assert_eq!(a.size, 16);
                     a.zoom(2);
                     assert_eq!(a.size, 10);
@@ -1654,6 +1785,8 @@ pub unsafe fn run() {
                     a.refresh_preview(now + std::time::Duration::from_secs(3));
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_none()));
                     assert!(!a.accept_preview());
+                    picker_test::check(&mut a);
+                    assert!(out.try_recv().is_err());
                     DestroyWindow(hw);
                 } else {
                     a.tick()
@@ -1661,6 +1794,16 @@ pub unsafe fn run() {
                 continue;
             }
             WM_KEYDOWN if a.key(msg.wParam as u32) => continue,
+            WM_LBUTTONDOWN if msg.hwnd == input && a.picker.open => {
+                a.close_picker();
+            }
+            WM_MOUSEMOVE if a.picker.open && msg.hwnd == hw => {
+                a.picker_move(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+            }
+            WM_LBUTTONUP if a.picker.dragging.take().is_some() => {
+                ReleaseCapture();
+                continue;
+            }
             WM_MOUSEMOVE if msg.hwnd == hw && a.selection.anchor.is_some() => {
                 a.selection
                     .drag(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
@@ -1675,15 +1818,22 @@ pub unsafe fn run() {
                 let (x, y) = (msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
                 let mut client = RECT::default();
                 GetClientRect(hw, &mut client);
-                if (94..client.bottom - 92).contains(&y) {
+                if y < 32 {
+                    continue;
+                }
+                if !a.picker.open && (94..client.bottom - 74).contains(&y) {
                     a.copy_chat()
                 } else {
                     a.click(x, y)
                 }
                 continue;
             }
-            WM_RBUTTONUP if msg.hwnd == hw => {
-                a.context(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+            WM_RBUTTONUP | WM_MBUTTONUP if msg.hwnd == hw => {
+                a.secondary(
+                    msg.lParam as i16 as i32,
+                    (msg.lParam >> 16) as i16 as i32,
+                    msg.message == WM_MBUTTONUP,
+                );
                 continue;
             }
             WM_LBUTTONDOWN if msg.hwnd == hw => {
@@ -1692,7 +1842,9 @@ pub unsafe fn run() {
             }
             WM_MOUSEWHEEL => {
                 let d = ((msg.wParam >> 16) as i16 as i32).signum();
-                if GetKeyState(17) < 0 {
+                if a.picker.open {
+                    a.picker_scroll(-d * 120)
+                } else if GetKeyState(17) < 0 {
                     a.zoom(a.size + d)
                 } else {
                     a.scroll(3 * d)

@@ -86,6 +86,8 @@ pub struct Login {
 }
 #[derive(Default)]
 pub struct Line {
+    pub moderator: bool,
+    pub subscriber: bool,
     // Only newly received viewer messages participate in live suggestions.
     pub live: Option<(Instant, String)>,
     pub seq: u64,
@@ -106,7 +108,7 @@ impl Line {
 pub enum Event {
     Chat(Line),
     Status(String),
-    Emotes(HashMap<String, String>),
+    Emotes(Vec<crate::catalog::Entry>),
     Remove(String),
     Clear(String),
 }
@@ -132,6 +134,11 @@ impl Session {
         }
     }
     pub fn run(self) {
+        if self.site == Kick {
+            let name = self.room.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || crate::kick_emotes::catalog(&name, tx));
+        }
         let mut backoff = 2;
         loop {
             let start = Instant::now();
@@ -246,7 +253,8 @@ impl Session {
                         self.status("Connected")?;
                         let id = tag(tags, "room-id").to_owned();
                         let tx = self.tx.clone();
-                        thread::spawn(move || crate::emotes::catalog(&id, tx));
+                        let login = self.login.clone();
+                        thread::spawn(move || crate::emotes::catalog(&id, tx, login));
                     }
                     "RECONNECT" => return Err(err),
                     "NOTICE" => {
@@ -432,6 +440,8 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
             .into()
     }
     let mut l = Line {
+        moderator: tag(tags, "mod") == "1",
+        subscriber: tag(tags, "subscriber") == "1",
         live: Some((Instant::now(), tag(tags, "user-id").into())),
         name,
         text: text.to_owned(),

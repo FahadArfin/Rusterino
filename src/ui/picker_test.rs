@@ -1,0 +1,102 @@
+//! Native, offline startup checks for the picker and the actual Windows EDIT fields.
+use super::*;
+use crate::catalog::{Entry, Provider};
+
+fn entry(name: &str, provider: Provider, channel: bool) -> Entry {
+    Entry {
+        name: name.into(),
+        // This check walks the model and controls without starting image workers.
+        url: format!("fixture:{name}"),
+        provider,
+        channel,
+    }
+}
+
+fn visible(a: &App) -> Vec<usize> {
+    let mut ids = Vec::new();
+    for row in &a.picker.grid.rows {
+        if let super::grid::Row::Cells { items, .. } = row {
+            ids.extend_from_slice(items);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+pub(super) unsafe fn check(a: &mut App) {
+    assert!(a.testing);
+    a.rooms[0].catalog.extend(vec![
+        entry("PogCat", Provider::Seven, true),
+        entry("PogDog", Provider::Ffz, true),
+        entry("Kappa", Provider::Twitch, false),
+        entry("Wave", Provider::Bttv, false),
+    ]);
+
+    let input = a.input;
+    set(input, "😄 edit tail");
+    SendMessageW(input, 0xb1, 3, 7); // Select "edit" in UTF-16.
+    a.open_picker();
+    assert!(a.picker.open);
+    set(a.search, "pOG");
+    a.refresh_picker();
+    assert_eq!(visible(a), [0, 1]);
+    a.filter_picker(Some(Provider::Seven));
+    a.refresh_picker();
+    assert_eq!(visible(a), [0]);
+    set(a.search, "absent");
+    a.refresh_picker();
+    assert!(visible(a).is_empty());
+    set(a.search, "");
+    a.filter_picker(None);
+    a.refresh_picker();
+    assert_eq!(visible(a), [0, 1, 2, 3]);
+
+    a.favorite_emote(0);
+    assert!(a.library.favorite(&a.rooms[0].catalog.items[0]));
+    assert_eq!(read(input), "😄 edit tail");
+    a.choose_emote(2, true);
+    assert!(a.picker.open);
+    assert_eq!(read(input), "😄 Kappa tail");
+    a.choose_emote(3, false);
+    assert!(!a.picker.open);
+    assert_eq!(read(input), "😄 Kappa Wave tail");
+    assert_eq!(a.library.recent(&a.rooms[0].catalog.items), [3, 2]);
+
+    set(input, "😄 :pO");
+    SendMessageW(input, 0xb1, 6, 6);
+    for (reverse, expected) in [(false, "PogCat"), (false, "PogDog"), (true, "PogCat")] {
+        assert!(a.complete_emote(reverse));
+        assert_eq!(read(input).trim_end(), format!("😄 {expected}"));
+    }
+    set(input, "unmatched");
+    SendMessageW(input, 0xb1, 9, 9);
+    assert!(!a.complete_emote(false));
+    assert_eq!(read(input), "unmatched");
+
+    // A different room with a matching catalog revision must not reuse this grid.
+    let (cmd, _sent) = sync_channel(1);
+    let (_events, rx) = sync_channel(1);
+    let mut other = Room::with_channels(Site::Twitch, "second".into(), cmd, rx);
+    other
+        .catalog
+        .extend(vec![entry("Other", Provider::Seven, true)]);
+    a.rooms.push(other);
+    a.open_picker();
+    set(a.search, "");
+    a.refresh_picker();
+    assert_eq!(visible(a), [0, 1, 2, 3]);
+    a.select(1);
+    assert!(a.picker.open);
+    a.refresh_picker();
+    assert_eq!(visible(a), [0]);
+    assert!(!a.library.favorite(&a.rooms[1].catalog.items[0]));
+    assert!(a.library.recent(&a.rooms[1].catalog.items).is_empty());
+    a.close_picker();
+    a.select(0);
+    assert_eq!(read(input), "unmatched");
+    a.open_picker();
+    a.favorite_emote(0);
+    assert!(!a.library.favorite(&a.rooms[0].catalog.items[0]));
+    a.close_picker();
+}

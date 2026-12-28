@@ -1,7 +1,11 @@
 #![windows_subsystem = "windows"]
 mod auth;
+mod catalog;
 mod chat;
 mod emotes;
+mod kick_emotes;
+mod library;
+mod metrics;
 mod selection;
 mod trend;
 mod ui;
