@@ -104,7 +104,8 @@ unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
     if bmp.is_null() {
         return;
     }
-    std::ptr::copy_nonoverlapping(b.pixels.as_ptr(), bits.cast(), b.pixels.len());
+    let pixels = b.pixels();
+    std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
     let source = CreateCompatibleDC(dc);
     let old = SelectObject(source, bmp);
     AlphaBlend(
@@ -268,6 +269,7 @@ struct App {
     last: Instant,
     first_tab: usize,
     testing: bool,
+    animating: bool,
 }
 impl App {
     unsafe fn update(&self) {
@@ -443,7 +445,7 @@ impl App {
         }
     }
     unsafe fn tick(&mut self) {
-        let mut dirty = self.cache.tick();
+        let mut dirty = self.cache.tick() || self.animating;
         while let Ok(a) = self.account_rx.try_recv() {
             match a {
                 Account::Notice(t) => self.say(&t),
@@ -531,6 +533,7 @@ impl App {
         if self.rooms.len() > visible {
             label(dc, w - 38, 59, 35, 32, "☰", WHITE, true)
         }
+        self.animating = false;
         let mut status = "Choose a service and join a channel".to_owned();
         let mut action = "Join";
         if let Some(r) = self.rooms.get(self.active) {
@@ -621,6 +624,7 @@ impl App {
                     if let Some(url) = url
                         && let Some(Some(b)) = self.cache.map.get(&url)
                     {
+                        self.animating |= b.animated() && y + lineh >= 94;
                         icon(dc, b, x, y, width, lineh - 1);
                         continue;
                     }
@@ -922,6 +926,7 @@ pub unsafe fn run() {
         last: Instant::now(),
         first_tab: 0,
         testing,
+        animating: false,
     });
     SetWindowLongPtrW(hw, GWLP_USERDATA, (&mut *a as *mut App) as isize);
     let mut bounds = RECT::default();
@@ -959,6 +964,19 @@ pub unsafe fn run() {
         match msg.message {
             WM_TIMER if msg.hwnd == hw => {
                 if a.testing {
+                    let height = bounds.bottom;
+                    a.click(bounds.right - 20, height - 75);
+                    assert_eq!(a.size, 17);
+                    a.click(bounds.right - 80, height - 75);
+                    assert_eq!(a.size, 16);
+                    a.zoom(2);
+                    assert_eq!(a.size, 10);
+                    a.zoom(100);
+                    assert_eq!(a.size, 36);
+                    set(channel, "bad channel");
+                    a.join();
+                    assert!(a.rooms.is_empty() && !a.notice.is_empty());
+                    UpdateWindow(hw);
                     DestroyWindow(hw);
                 } else {
                     a.tick()

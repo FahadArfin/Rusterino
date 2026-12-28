@@ -25,7 +25,7 @@ Signing in or reconnecting restarts the relevant feeds and clears their in-memor
 
 ## Design and limits
 
-[Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed the provider choices. [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names, and colors. Twitch channels also load global and channel 7TV, BetterTTV and FrankerFaceZ catalogs. Images are fetched on demand. Kick native emote markers are supported. Animated files display a still frame. No zero-width stacking, animated playback, badge parity, moderation tools, video or side-by-side splits yet. Guest services can change without notice.
+[Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed the provider choices. [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names, and colors. Twitch channels also load global and channel 7TV, BetterTTV and FrankerFaceZ catalogs. Images are fetched on demand. Kick native emote markers are supported. Small GIF and animated WebP emotes play with a 4 MB shared budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet. Guest services can change without notice.
 
 The app limits history to 350 messages per tab, eight tabs, 192 cached images and bounded worker queues. Working set varies with resolution, channel activity and emotes. A sub-50 MB target is a measurement goal, not a hard cap.
 
