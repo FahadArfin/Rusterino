@@ -34,14 +34,14 @@ Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embe
 
 ### Three live Twitch chats in existing sessions
 
-**Chatterino used 535.8 MiB more private RAM** (about 562 MB) in this three-minute sample. Its median was 26.8 times Rusterino’s.
+**Chatterino used 534.8 MiB more private RAM** (about 561 MB) in this three-minute sample. Its median was 26.8 times Rusterino’s.
 
-| Signed-in client | Tabs | Median private working set | Peak private working set |
+| Signed-in client | Live tabs | Median private working set | Peak private working set |
 | --- | ---: | ---: | ---: |
 | Rusterino 0.2.20 | 3 | **20.7 MiB** | 22.0 MiB |
-| Chatterino 2.5.6 | 6 | **556.5 MiB** | 583.2 MiB |
+| Chatterino 2.5.6 | 3 | **555.5 MiB** | 582.1 MiB |
 
-Both apps had the same three live channels. Chatterino had three additional offline tabs. The selected channels, settings and session ages differed. This snapshot sums private resident memory across each app's processes, including Chatterino's crash handler. The earlier tests below include shared memory and measure only the main process.
+Both apps had the same three live channels. Chatterino had three additional offline tabs. The selected channels, settings and session ages differed. We measured private resident memory for each main process. The earlier tests below include shared memory.
 
 [Three-minute results and method](https://github.com/FahadArfin/Rusterino/blob/main/BENCHMARKS.md#three-live-chats) · [Raw samples](https://fahadarfin.github.io/Rusterino/benchmarks/live-sessions.csv)
 

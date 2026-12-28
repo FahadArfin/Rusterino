@@ -4,12 +4,12 @@
 
 On December 28, 2026, we sampled two already-running, signed-in Windows 11 sessions for three minutes. We saw the same three live Twitch channels in both apps. Chatterino also had three offline tabs. Different channels were in the foreground. Rusterino had been open for about 49 minutes and Chatterino for 16 minutes when sampling started. These are process ages, not time spent watching the three streams. Window sizes, zoom, caches and settings were not standardized.
 
-| Client | Processes | Median private working set | Peak private working set | Median main-process working set | Peak main-process working set |
+| Client | Processes measured | Median private working set | Peak private working set | Median main-process working set | Peak main-process working set |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Rusterino 0.2.20 | 1 | 20.7 MiB | 22.0 MiB | 53.0 MiB | 54.2 MiB |
-| Chatterino 2.5.6 | 2 | 556.5 MiB | 583.2 MiB | 615.8 MiB | 642.4 MiB |
+| Chatterino 2.5.6 | 1 | 555.5 MiB | 582.1 MiB | 615.8 MiB | 642.4 MiB |
 
-The first two measurements count physical memory private to each process. We added Chatterino and its verified Crashpad child at each sample before computing summary statistics. The crash handler alone had a median of 1.0 MiB. Rusterino had no child processes. The last two measurements use the main process's [full working set](https://learn.microsoft.com/en-us/windows/win32/memory/working-set), including shared pages, as in our earlier tests. Never add these two metrics together. Private working set is different from private committed bytes. A Task Manager screenshot captures a single moment and can differ from the median.
+The first two measurements count physical memory private to each process. The chart and table compare one main process per app. Exclude Crashpad rows when reproducing them. For comparison with grouped Task Manager readings, including the crash handler raised Chatterino’s median to 556.5 MiB and its peak to 583.2 MiB. The last two measurements use the main process's [full working set](https://learn.microsoft.com/en-us/windows/win32/memory/working-set), including shared pages, as in our earlier tests. Never add these two metrics together. Private working set is different from private committed bytes. A Task Manager screenshot captures a single moment and can differ from the median.
 
 We used the Windows performance counters WorkingSetPrivate and WorkingSet in Win32_PerfRawData_PerfProc_Process. For each series we converted bytes to MiB (1,048,576 bytes), averaged the two middle values of the 180 sorted samples for the median and took the largest observed sample for the peak. The sampler checked parent process IDs and creation times at the beginning and end. The CSV contains the elapsed time and three rows per sample. These observations cannot predict memory savings in a matched test.
 
