@@ -5,6 +5,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      RUSTERINO_BUILD: ${{ github.run_number }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -18,12 +20,39 @@ jobs:
         run: |
           $p = Start-Process target/release/rusterino.exe -ArgumentList '--self-test' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Startup test failed" }
-          Compress-Archive -Path target/release/rusterino.exe, README.md -DestinationPath Rusterino-Windows-x64.zip
-          (Get-FileHash Rusterino-Windows-x64.zip).Hash | Set-Content SHA256.txt
+          Copy-Item target/release/rusterino.exe Rusterino.exe
+          Compress-Archive -Path Rusterino.exe, README.md -DestinationPath Rusterino-Windows-x64.zip
+          Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Rusterino-Windows-x64
           path: |
+            Rusterino.exe
             Rusterino-Windows-x64.zip
             SHA256.txt
           if-no-files-found: error
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: windows-release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rusterino-Windows-x64
+      - name: Publish portable executable and ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256.txt
+          tag="v0.2.$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [[ "$latest" =~ ^v0\.2\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= GITHUB_RUN_NUMBER )); then exit 0; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Rusterino $tag for Windows x64" --latest \
+            --notes "Download Rusterino.exe to a writable folder and run it. The portable app is unsigned. Future builds appear in the app as an Update button. Built from $GITHUB_SHA." \
+            Rusterino.exe Rusterino-Windows-x64.zip SHA256.txt

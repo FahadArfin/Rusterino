@@ -76,10 +76,13 @@ impl Site {
         .then_some(name)
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Login {
     pub token: String,
     pub name: String,
+    pub refresh: String,
+    pub expires: u64,
+    pub client: String,
 }
 #[derive(Default)]
 pub struct Line {

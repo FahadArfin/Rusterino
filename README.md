@@ -1,19 +1,28 @@
 # Rusterino
 
+**[Download Rusterino.exe for Windows x64](https://github.com/FahadArfin/Rusterino/releases/latest/download/Rusterino.exe)** · [ZIP and checksums](https://github.com/FahadArfin/Rusterino/releases/latest)
+
 A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GDI directly. There is no embedded browser, video player or background service.
 
 ## Start
 
-Download the Windows artifact from [Actions](https://github.com/FahadArfin/Rusterino/actions), extract both ZIP layers and run rusterino.exe. The binary is unsigned. Choose Twitch or Kick, type a channel name and press Enter. For YouTube choose YouTube and paste a live watch URL after configuring the API. Join more channels for separate tabs. Close a tab with ×.
+Save Rusterino.exe in a writable folder and open it. The binary is unsigned. Choose Twitch or Kick, type a channel name and press Enter. For YouTube choose YouTube and paste a live watch URL after configuring the API. Join more channels for separate tabs. Close a tab with ×.
 
 - Ctrl+T or Ctrl+L focuses the channel box. Ctrl+Tab switches tabs. Ctrl+W closes a tab.
 - Ctrl+wheel or Ctrl+plus/minus adjusts chat text and emotes. Ctrl+0 or clicking the percentage resets zoom.
 - Scroll or use Page Up to pause. End returns to live chat. Enter in the lower field sends a signed-in message.
-- Ordinary launches remember channel names and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. No messages or login tokens are saved.
+- Ordinary launches remember channels, selected tab and zoom under %LOCALAPPDATA%\Rusterino\tabs.txt. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts are kept in memory only.
+- New messages slide upward over 185 ms. Scrolling back pauses the motion.
+
+## Updates
+
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Use **Accounts → Check for updates** to check immediately. Click **Update** beside the zoom controls to install and restart. Clear drafts first. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. It is not a publisher signature. The previous executable remains next to it with the suffix .previous.
+
+Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 
 ## Accounts
 
-Choose **Accounts → API settings** to create and edit %LOCALAPPDATA%\Rusterino\providers.json. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use Accounts to sign in or reconnect. Tokens last for this process only and may expire. Sign out clears the local session. Revoke grants on the provider website if needed.
+Choose **Accounts → API settings** to create and edit %LOCALAPPDATA%\Rusterino\providers.json. Fill in only the provider you need. These are your own developer application credentials. Do not enter account passwords. Keep this plaintext local file private. Environment variables with the same names override it. Save, then use Accounts to sign in or reconnect. Access and refresh tokens are stored separately using Windows DPAPI for this user on this PC. The app attempts to renew expiring sessions. Revoked grants, provider policies, or a changed client ID may require signing in again. Sign out removes the saved login. Revoke grants on the provider website if needed.
 
 | Service | Setup |
 | --- | --- |

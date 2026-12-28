@@ -130,7 +130,27 @@ unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
     DeleteDC(source);
     DeleteObject(bmp);
 }
+#[derive(Default)]
+struct Glide {
+    from: f32,
+    start: Option<Instant>,
+    pending: usize,
+}
+impl Glide {
+    fn position(&self, now: Instant) -> i32 {
+        let Some(start) = self.start else { return 0 };
+        let t = (now.saturating_duration_since(start).as_secs_f32() / 0.185).min(1.);
+        (self.from * (1. - t).powi(2)).round() as i32
+    }
+    fn push(&mut self, height: i32, cap: i32, now: Instant) {
+        self.from = (self.position(now) + height).min(cap) as f32;
+        self.start = Some(now);
+        self.pending = 0;
+    }
+}
 struct Room {
+    glide: Glide,
+    striped: bool,
     site: Site,
     name: String,
     lines: VecDeque<Line>,
@@ -155,6 +175,8 @@ impl Room {
         };
         thread::spawn(move || worker.run());
         Self {
+            glide: Glide::default(),
+            striped: false,
             site,
             name,
             lines: Default::default(),
@@ -173,8 +195,12 @@ impl Room {
             dirty = true;
             match e {
                 Event::Chat(l) => {
+                    if active && self.offset == 0 {
+                        self.glide.pending += 1
+                    }
                     self.lines.push_back(l);
                     if self.lines.len() > 350 {
+                        self.striped = !self.striped;
                         self.lines.pop_front();
                     }
                     if self.offset > 0 {
@@ -246,10 +272,20 @@ impl Cache {
     }
 }
 enum Account {
+    Session(usize, Result<Login>),
+    Checked(Result<Option<crate::update::Release>>, bool),
+    Downloaded(Result<Vec<u8>>),
     Notice(String),
     Done(usize, Result<Login>),
 }
 struct App {
+    refreshing: [bool; 3],
+    next_refresh: Instant,
+    next_check: Instant,
+    release: Option<crate::update::Release>,
+    downloading: bool,
+    normal_launch: bool,
+    fast: bool,
     hw: HWND,
     channel: HWND,
     input: HWND,
@@ -285,6 +321,9 @@ impl App {
         MoveWindow(self.input, 22, h - 45, (w - 138).max(50), 24, 1);
     }
     unsafe fn zoom(&mut self, n: i32) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
+            r.glide = Glide::default()
+        }
         self.size = n.clamp(10, 36);
         DeleteObject(self.normal);
         DeleteObject(self.bold);
@@ -299,6 +338,7 @@ impl App {
         self.active = i;
         self.notice.clear();
         if let Some(r) = self.rooms.get_mut(i) {
+            r.glide = Glide::default();
             self.provider = r.site as usize;
             r.unread = 0;
             set(self.input, &r.draft);
@@ -399,7 +439,15 @@ impl App {
         }
         items.push("API settings…".into());
         items.push("Reconnect current channel".into());
+        items.push(format!(
+            "Check for updates   •   v0.2.{}",
+            crate::update::build()
+        ));
         let n = self.menu(&items, self.width() - 195, 48);
+        if n == 6 {
+            self.check(true);
+            return;
+        }
         if n == 4 {
             auth::settings();
             self.say("Save providers.json, then sign in or reconnect");
@@ -417,7 +465,15 @@ impl App {
             return;
         }
         let i = n - 1;
+        if self.refreshing[i] {
+            self.say("Restoring login…");
+            return;
+        }
         if !self.logins[i].token.is_empty() {
+            if let Err(e) = auth::forget(SITES[i]) {
+                self.say(e);
+                return;
+            }
             self.reconnect(i, Login::default());
             self.say("Signed out");
             return;
@@ -440,21 +496,151 @@ impl App {
         self.logins[i] = login;
         for r in &mut self.rooms {
             if r.site == SITES[i] {
-                *r = Room::new(r.site, r.name.clone(), self.logins[i].clone())
+                let mut next = Room::new(r.site, r.name.clone(), self.logins[i].clone());
+                next.draft = std::mem::take(&mut r.draft);
+                if r.site == Site::Twitch {
+                    next.lines = std::mem::take(&mut r.lines);
+                    next.offset = r.offset;
+                    next.striped = r.striped;
+                }
+                *r = next;
             }
         }
     }
+    fn session(&mut self, i: usize, old: Option<Login>) {
+        self.refreshing[i] = true;
+        let tx = self.account_tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Account::Session(i, auth::restore(SITES[i], old)));
+        });
+    }
+    fn check(&mut self, manual: bool) {
+        self.next_check = Instant::now() + std::time::Duration::from_secs(14400);
+        let tx = self.account_tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Account::Checked(crate::update::check(), manual));
+        });
+    }
+    fn workspace(&self) -> Vec<String> {
+        let mut list = vec![format!("zoom={}", self.size)];
+        for r in &self.rooms {
+            list.push(format!(
+                "{}:{}",
+                format!("{:?}", r.site).to_lowercase(),
+                r.name
+            ))
+        }
+        list.push(format!("active={}", self.active));
+        list
+    }
+    fn save_workspace(&self) -> Result<()> {
+        std::fs::write(auth::dir().join("tabs.txt"), self.workspace().join("\n"))
+            .map_err(|_| "Could not save tabs")
+    }
+    unsafe fn begin_update(&mut self) {
+        if self.downloading {
+            return;
+        }
+        if self.pending || self.refreshing.contains(&true) {
+            self.say("Finish sign-in before updating");
+            return;
+        }
+        if !read(self.input).is_empty()
+            || self
+                .rooms
+                .iter()
+                .enumerate()
+                .any(|(i, r)| i != self.active && !r.draft.is_empty())
+        {
+            self.say("Send or clear your drafts before updating");
+            return;
+        }
+        if let Some(r) = self.release.clone() {
+            self.downloading = true;
+            self.say("Downloading and checking update…");
+            let tx = self.account_tx.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Account::Downloaded(crate::update::download(&r)));
+            });
+        }
+    }
     unsafe fn tick(&mut self) {
+        if Instant::now() >= self.next_check {
+            self.check(false)
+        }
+        if !self.downloading && !self.pending && Instant::now() >= self.next_refresh {
+            self.next_refresh = Instant::now() + std::time::Duration::from_secs(60);
+            for i in 0..3 {
+                if !self.refreshing[i] && auth::due(&self.logins[i]) {
+                    self.session(i, Some(self.logins[i].clone()))
+                }
+            }
+        }
         let mut dirty = self.cache.tick() || self.animating;
         while let Ok(a) = self.account_rx.try_recv() {
             match a {
+                Account::Checked(result, manual) => match result {
+                    Ok(Some(r)) => {
+                        self.release = Some(r);
+                        dirty = true;
+                        if manual {
+                            self.say("Update available")
+                        }
+                    }
+                    Ok(None) if manual => self.say("You have the latest build"),
+                    Err(_) if manual => self.say("Update check unavailable"),
+                    _ => {}
+                },
+                Account::Downloaded(result) => {
+                    self.downloading = false;
+                    let result = result.and_then(|bytes| {
+                        if self.pending
+                            || !read(self.input).is_empty()
+                            || self
+                                .rooms
+                                .iter()
+                                .enumerate()
+                                .any(|(i, r)| i != self.active && !r.draft.is_empty())
+                        {
+                            return Err("Finish sign-in or clear drafts and retry");
+                        }
+                        let args = if self.normal_launch {
+                            self.save_workspace()?;
+                            vec![]
+                        } else {
+                            self.workspace()
+                        };
+                        crate::update::install(&bytes, &args)
+                    });
+                    if let Err(e) = result {
+                        self.say(e)
+                    } else {
+                        self.normal_launch = false;
+                        DestroyWindow(self.hw);
+                        return;
+                    }
+                }
+                Account::Session(i, result) => {
+                    self.refreshing[i] = false;
+                    match result {
+                        Ok(l) => {
+                            if let Err(e) = auth::save(SITES[i], &l) {
+                                self.say(e)
+                            }
+                            self.reconnect(i, l);
+                            dirty = true
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
                 Account::Notice(t) => self.say(&t),
                 Account::Done(i, result) => {
                     self.pending = false;
                     match result {
                         Ok(l) => {
+                            let saved = auth::save(SITES[i], &l);
                             self.reconnect(i, l);
-                            self.say("Signed in")
+                            self.say(saved.err().unwrap_or("Signed in"))
                         }
                         Err(e) => self.say(e),
                     }
@@ -467,6 +653,15 @@ impl App {
         }
         for (i, r) in self.rooms.iter_mut().enumerate() {
             dirty |= r.tick(self.active == i)
+        }
+        let moving = self
+            .rooms
+            .get(self.active)
+            .is_some_and(|r| r.glide.pending > 0 || r.glide.position(Instant::now()) > 0);
+        dirty |= self.fast || moving;
+        if self.fast != moving {
+            self.fast = moving;
+            SetTimer(self.hw, 1, if moving { 15 } else { 65 }, None);
         }
         if dirty {
             self.update()
@@ -536,7 +731,7 @@ impl App {
         self.animating = false;
         let mut status = "Choose a service and join a channel".to_owned();
         let mut action = "Join";
-        if let Some(r) = self.rooms.get(self.active) {
+        if let Some(r) = self.rooms.get_mut(self.active) {
             let login = &self.logins[r.site as usize];
             action = if login.token.is_empty() {
                 "Sign in"
@@ -571,6 +766,9 @@ impl App {
             let saved = SaveDC(dc);
             IntersectClipRect(dc, 0, 94, w, h - 92);
             let mut bottom = h - 96;
+            let mut rows = Vec::new();
+            let mut added = 0;
+            let cap = (self.size + 15) * 4;
             for (i, l) in r.lines.iter().enumerate().rev().skip(r.offset) {
                 let lineh = self.size + 9;
                 let mut spans = Vec::new();
@@ -615,9 +813,29 @@ impl App {
                 for word in l.text.split_whitespace().take(500) {
                     add(word, false)
                 }
-                bottom -= (row + 1) * lineh + 6;
-                if i % 2 == 0 {
-                    rect(dc, 0, bottom, w, (row + 1) * lineh + 6, 0x1a1b21)
+                let height = (row + 1) * lineh + 6;
+                if rows.len() < r.glide.pending {
+                    added += height
+                }
+                bottom -= height;
+                rows.push((i, l, bottom, height, spans));
+                if bottom + cap < 94 {
+                    break;
+                }
+            }
+            let now = Instant::now();
+            if r.glide.pending > 0 {
+                r.glide.push(added, cap, now)
+            }
+            let shift = r.glide.position(now);
+            let lineh = self.size + 9;
+            for (i, l, base, height, spans) in rows {
+                let bottom = base + shift;
+                if bottom >= h - 92 {
+                    continue;
+                }
+                if (i % 2 == 0) != r.striped {
+                    rect(dc, 0, bottom, w, height, 0x1a1b21)
                 }
                 for (x, row, width, word, bold, url) in spans {
                     let y = bottom + 3 + row * lineh;
@@ -636,7 +854,7 @@ impl App {
                         } else {
                             l.color | 0x505050
                         }
-                    } else if name.is_empty() {
+                    } else if l.name.is_empty() {
                         MUTED
                     } else {
                         WHITE
@@ -679,7 +897,7 @@ impl App {
             dc,
             14,
             h - 92,
-            w - 158,
+            w - if self.release.is_some() { 283 } else { 158 },
             32,
             if self.notice.is_empty() {
                 &status
@@ -693,6 +911,23 @@ impl App {
             },
             false,
         );
+        if let Some(r) = &self.release {
+            rect(dc, w - 263, h - 89, 122, 26, ACCENT);
+            label(
+                dc,
+                w - 263,
+                h - 89,
+                122,
+                26,
+                &if self.downloading {
+                    "Updating…".into()
+                } else {
+                    format!("Update 0.2.{}", r.number)
+                },
+                BG,
+                true,
+            )
+        }
         for (x, n, t) in [
             (w - 135, 36, "−".to_string()),
             (w - 99, 58, format!("{}%", self.size * 100 / 16)),
@@ -761,6 +996,8 @@ impl App {
                 } else {
                     self.size + 1
                 })
+            } else if self.release.is_some() && (w - 263..w - 141).contains(&x) {
+                self.begin_update()
             } else if let Some(r) = self.rooms.get_mut(self.active) {
                 r.offset = 0;
                 self.update()
@@ -769,6 +1006,7 @@ impl App {
     }
     unsafe fn scroll(&mut self, d: i32) {
         if let Some(r) = self.rooms.get_mut(self.active) {
+            r.glide = Glide::default();
             r.offset =
                 (r.offset as i32 + d).clamp(0, r.lines.len().saturating_sub(1) as i32) as usize;
             self.update()
@@ -907,6 +1145,13 @@ pub unsafe fn run() {
     let input = edit("Write a message…");
     let (account_tx, account_rx) = channel_pair();
     let mut a = Box::new(App {
+        refreshing: [false; 3],
+        next_refresh: Instant::now(),
+        next_check: Instant::now(),
+        release: None,
+        downloading: false,
+        normal_launch: args.is_empty(),
+        fast: false,
         hw,
         channel,
         input,
@@ -933,6 +1178,11 @@ pub unsafe fn run() {
     GetClientRect(hw, &mut bounds);
     a.resize(bounds.right, bounds.bottom);
     if !testing {
+        for (i, site) in SITES.into_iter().enumerate() {
+            if auth::saved(site) {
+                a.session(i, None)
+            }
+        }
         let saved = std::fs::read_to_string(auth::dir().join("tabs.txt")).unwrap_or_default();
         let list = if args.is_empty() {
             saved.lines().map(String::from).collect()
@@ -940,6 +1190,14 @@ pub unsafe fn run() {
             args
         };
         for t in list {
+            if let Some(n) = t.strip_prefix("active=") {
+                if let Ok(idx) = n.parse::<usize>()
+                    && idx < a.rooms.len()
+                {
+                    a.select(idx)
+                }
+                continue;
+            }
             if let Some(n) = t.strip_prefix("zoom=") {
                 a.zoom(n.parse().unwrap_or(16));
                 continue;
@@ -1002,17 +1260,25 @@ pub unsafe fn run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if !testing && std::env::args().len() == 1 {
-        let mut list = format!("zoom={}\n", a.size);
-        for r in &a.rooms {
-            list.push_str(&format!(
-                "{}:{}\n",
-                format!("{:?}", r.site).to_lowercase(),
-                r.name
-            ))
-        }
-        let _ = std::fs::write(auth::dir().join("tabs.txt"), list);
+    if !testing && a.normal_launch {
+        let _ = a.save_workspace();
     }
+}
+#[test]
+fn glide_retargets_without_jumping() {
+    use std::time::Duration;
+    let mut g = Glide::default();
+    let t = Instant::now();
+    g.push(60, 120, t);
+    assert_eq!(g.position(t), 60);
+    let midway = t + Duration::from_millis(90);
+    let y = g.position(midway);
+    assert!((12..20).contains(&y));
+    g.push(31, 120, midway);
+    assert_eq!(g.position(midway), y + 31);
+    g.push(1000, 120, midway);
+    assert_eq!(g.position(midway), 120);
+    assert_eq!(g.position(midway + Duration::from_millis(190)), 0);
 }
 fn channel_pair() -> (Sender<Account>, Receiver<Account>) {
     channel()

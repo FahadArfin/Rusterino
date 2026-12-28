@@ -116,10 +116,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
                 .read_json()
                 .map_err(|_| fail)?;
             if let Some(t) = res["access_token"].as_str() {
-                return Ok(Login {
-                    token: t.into(),
-                    name: validate(t)?,
-                });
+                return credentials(&res, &id, validate(t)?, "");
             }
             match s(&res["message"]) {
                 "authorization_pending" => continue,
@@ -169,6 +166,11 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
+    if !kick {
+        url.query_pairs_mut()
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent");
+    }
     notice(format!("Complete {site:?} sign-in in your browser"));
     open(url.as_str());
     let start = Instant::now();
@@ -212,10 +214,173 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
             .body_mut()
             .read_json()
             .map_err(|_| fail)?;
-        return Ok(Login {
-            token: res["access_token"].as_str().ok_or(fail)?.into(),
-            name: format!("{site:?} user"),
-        });
+        return credentials(&res, &id, format!("{site:?} user"), "");
     }
     Err("Login timed out")
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn credentials(v: &Value, id: &str, name: String, previous: &str) -> Result<Login> {
+    let token = s(&v["access_token"]);
+    if token.is_empty() {
+        return Err("Sign in again • no access token");
+    }
+    let refresh = s(&v["refresh_token"]);
+    Ok(Login {
+        token: token.into(),
+        name,
+        client: id.into(),
+        refresh: if refresh.is_empty() {
+            previous.into()
+        } else {
+            refresh.into()
+        },
+        expires: now() + v["expires_in"].as_u64().unwrap_or(3600).min(365 * 86400),
+    })
+}
+
+fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+    let fail = "Windows could not protect or restore this login";
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr().cast_mut(),
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // DPAPI defaults to the current Windows user. Never prompt from a worker.
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        if ok == 0 || out.pbData.is_null() {
+            return Err(fail);
+        }
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(out.pbData.cast());
+        Ok(bytes)
+    }
+}
+fn path(site: Site) -> PathBuf {
+    dir().join(format!("{site:?}.dpapi"))
+}
+pub fn forget(site: Site) -> Result<()> {
+    match fs::remove_file(path(site)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("Could not remove saved login"),
+    }
+}
+pub fn save(site: Site, l: &Login) -> Result<()> {
+    let fail = "Unable to save login on this PC";
+    let blob = protect(&serde_json::to_vec(l).map_err(|_| fail)?, true)?;
+    let target = path(site);
+    let tmp = target.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, blob)
+        .and_then(|_| fs::rename(tmp, target))
+        .map_err(|_| fail)
+}
+pub fn due(l: &Login) -> bool {
+    !l.token.is_empty() && l.expires <= now() + 90
+}
+pub fn saved(site: Site) -> bool {
+    path(site).exists()
+}
+pub fn restore(site: Site, old: Option<Login>) -> Result<Login> {
+    let fail = "Session unavailable • retry or sign in again";
+    let initial = old.is_none();
+    let mut l = match old {
+        Some(l) => l,
+        None => serde_json::from_slice::<Login>(&protect(
+            &fs::read(path(site)).map_err(|_| fail)?,
+            false,
+        )?)
+        .map_err(|_| fail)?,
+    };
+    let id = setting(&format!("{site:?}_CLIENT_ID").to_uppercase());
+    if id.is_empty() || id != l.client {
+        return Err("App ID changed • sign in again");
+    }
+    if !due(&l) {
+        if initial && site == Site::Twitch {
+            l.name = validate(&l.token)?
+        }
+        return Ok(l);
+    }
+    if l.refresh.is_empty() {
+        return Err("Session expired • sign in again");
+    }
+    let endpoint = match site {
+        Site::Twitch => "https://id.twitch.tv/oauth2/token",
+        Site::Kick => "https://id.kick.com/oauth/token",
+        Site::YouTube => "https://oauth2.googleapis.com/token",
+    };
+    let secret = setting(&format!("{site:?}_CLIENT_SECRET").to_uppercase());
+    let mut form = vec![
+        ("grant_type", "refresh_token"),
+        ("client_id", &id),
+        ("refresh_token", &l.refresh),
+    ];
+    if site != Site::Twitch {
+        form.push(("client_secret", &secret))
+    }
+    let data: Value = HTTP
+        .post(endpoint)
+        .send_form(form)
+        .map_err(|_| fail)?
+        .body_mut()
+        .read_json()
+        .map_err(|_| fail)?;
+    let mut updated = credentials(&data, &id, l.name, &l.refresh)?;
+    if site == Site::Twitch {
+        updated.name = validate(&updated.token)?
+    }
+    Ok(updated)
+}
+#[test]
+fn protected_roundtrip() {
+    let value = b"test-only login";
+    let mut blob = protect(value, true).unwrap();
+    assert!(!blob.windows(value.len()).any(|v| v == value));
+    assert_eq!(protect(&blob, false).unwrap(), value);
+    let last = blob.len() - 1;
+    blob[last] ^= 1;
+    assert!(protect(&blob, false).is_err());
+}
+#[test]
+fn rotated_tokens() {
+    let v = serde_json::json!({"access_token":"new","expires_in":3600});
+    let l = credentials(&v, "test", "test".into(), "old").unwrap();
+    assert_eq!(l.refresh, "old");
+    assert!(!due(&l));
+    let v = serde_json::json!({"access_token":"next","refresh_token":"rotated"});
+    assert_eq!(
+        credentials(&v, "test", "test".into(), &l.refresh)
+            .unwrap()
+            .refresh,
+        "rotated"
+    );
 }
