@@ -1,6 +1,7 @@
 [package]
 name = "rusterino"
 version = "0.2.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.101"
 

@@ -1,5 +1,9 @@
 # Rusterino
 
+[MIT license](LICENSE) · [Privacy policy and uninstall instructions](PRIVACY.md) · [Code signing policy](CODE_SIGNING.md)
+
+The MIT license covers Rusterino's own code. Dependencies and third-party emotes retain their respective licenses and rights.
+
 **[Download Rusterino.exe for Windows x64](https://github.com/FahadArfin/Rusterino/releases/latest/download/Rusterino.exe)** · [ZIP and checksums](https://github.com/FahadArfin/Rusterino/releases/latest)
 
 A Windows x64 chat prototype built in Rust 1.101.0. The window uses Win32 and GDI directly. There is no embedded browser, video player or background service.
@@ -142,6 +146,8 @@ gh attestation verify Rusterino.exe -R FahadArfin/Rusterino
 For the ZIP, substitute `Rusterino-Windows-x64.zip`. Verify that the source is the Windows desktop workflow on main. GitHub provenance connects the file to the workflow. Windows separately checks Authenticode signatures. Neither check guarantees software is harmless.
 
 ### Maintainer setup for Windows signing
+
+For SignPath, follow the [code signing policy](CODE_SIGNING.md#maintainer-configuration). The following steps apply only to Microsoft Artifact Signing.
 
 1. Create a [Microsoft Artifact Signing account](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), complete Public Trust identity validation and create a Public Trust certificate profile.
 2. Configure an Entra application for [GitHub OIDC](https://github.com/Azure/login#login-with-openid-connect-oidc-recommended) restricted to `repo:FahadArfin/Rusterino:ref:refs/heads/main`. Grant [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles) only on that profile.

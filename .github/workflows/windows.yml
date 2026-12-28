@@ -5,6 +5,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    outputs:
+      signpath_artifact: ${{ steps.signpath_upload.outputs.artifact-id }}
     env:
       RUSTERINO_BUILD: ${{ github.run_number }}
       # Public OAuth identifiers only. Never ship a provider secret.
@@ -28,7 +30,7 @@ jobs:
             if (!$binary.Contains($env:RUSTERINO_TWITCH_CLIENT_ID)) { throw "Missing Twitch client ID in executable" }
           }
           Copy-Item target/release/rusterino.exe Rusterino.exe
-          Compress-Archive -Path Rusterino.exe, README.md -DestinationPath Rusterino-Windows-x64.zip
+          Compress-Archive -Path Rusterino.exe, README.md, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
           Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -38,12 +40,22 @@ jobs:
             Rusterino-Windows-x64.zip
             SHA256.txt
           if-no-files-found: error
+      - name: Upload only the executable for SignPath
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.WINDOWS_SIGNING == 'signpath'
+        id: signpath_upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-input
+          path: Rusterino.exe
+          if-no-files-found: error
   sign:
     needs: windows
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.WINDOWS_SIGNING == 'enabled'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (vars.WINDOWS_SIGNING == 'enabled' || vars.WINDOWS_SIGNING == 'signpath')
     runs-on: windows-latest
+    timeout-minutes: 260
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/download-artifact@v4
@@ -51,12 +63,36 @@ jobs:
           name: Rusterino-Windows-x64
       - name: Prepare portable package
         run: Expand-Archive Rusterino-Windows-x64.zip -DestinationPath package
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
+      - name: Request SignPath approval
+        if: vars.WINDOWS_SIGNING == 'signpath'
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.windows.outputs.signpath_artifact }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: signpath-output
+      - name: Check Foundation publisher and version
+        if: vars.WINDOWS_SIGNING == 'signpath'
+        run: |
+          $exe = 'signpath-output/Rusterino.exe'
+          $sig = Get-AuthenticodeSignature $exe
+          $version = (Get-Item $exe).VersionInfo
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') { throw 'Unexpected SignPath publisher' }
+          if ($version.ProductName -ne 'Rusterino' -or $version.ProductVersion -ne "0.2.$env:GITHUB_RUN_NUMBER" -or $version.FileVersion -ne $version.ProductVersion) { throw 'Unexpected product or version' }
+          Copy-Item $exe package/Rusterino.exe -Force
+      - if: vars.WINDOWS_SIGNING == 'enabled'
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      - if: vars.WINDOWS_SIGNING == 'enabled'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
@@ -70,7 +106,7 @@ jobs:
         run: |
           $sig = Get-AuthenticodeSignature .\Rusterino.exe
           if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Publisher signature verification failed" }
-          Compress-Archive -Path Rusterino.exe, README.md -DestinationPath Rusterino-Windows-x64.zip
+          Compress-Archive -Path Rusterino.exe, README.md, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
           Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -116,6 +152,13 @@ jobs:
           if [[ "$latest" =~ ^v0\.2\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= GITHUB_RUN_NUMBER )); then exit 0; fi
           signature="No Windows publisher signature."
           if [[ "$SIGNED" == success ]]; then signature="Windows publisher signature verified at build time."; fi
+          policy="https://github.com/$GH_REPO/blob/$GITHUB_SHA"
+          signing="[Code signing policy]($policy/CODE_SIGNING.md) · [Privacy policy and uninstall instructions]($policy/PRIVACY.md) · [MIT license]($policy/LICENSE)"
+          if [[ "${{ vars.WINDOWS_SIGNING == 'signpath' }}" == true ]]; then
+            signing="$signing · Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)"
+          elif [[ "$SIGNED" != success ]]; then
+            signing="$signing · SignPath Foundation signing is not active for this build."
+          fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "Rusterino $tag for Windows x64" --latest \
-            --notes "Download Rusterino.exe to a writable folder and run it. $signature Verify the GitHub build with gh attestation verify Rusterino.exe -R $GH_REPO. Future builds appear in the app as an Update button. Built from $GITHUB_SHA." \
+            --notes "Rusterino is a portable Windows chat client for Twitch, Kick and YouTube. Download Rusterino.exe to a writable folder and run it. $signature Verify the GitHub build with gh attestation verify Rusterino.exe -R $GH_REPO. Future builds appear in the app as an Update button. Built from $GITHUB_SHA. $signing" \
             Rusterino.exe Rusterino-Windows-x64.zip SHA256.txt

@@ -1,0 +1,26 @@
+# Rusterino privacy policy
+
+Effective December 28, 2026 · Windows desktop app
+
+Rusterino connects directly to chat and content providers. The project runs no chat relay, advertising, analytics or crash reporting service. Network services can see your IP address, request time and the resources requested. They apply their own retention policies.
+
+## What leaves your computer
+
+- Opening or restoring tabs requests channels, videos, chat, emotes and viewer information from [Twitch](https://www.twitch.tv/p/en/legal/privacy-notice/), [Kick](https://kick.com/privacy-policy) or [YouTube and Google](https://policies.google.com/privacy). Signing in uses the provider's browser flow. The app sends credentials such as OAuth tokens to the corresponding provider to access your account. Sending a message shares its text and any reply information with the selected platform and potentially everyone in chat.
+- Chat and the emote picker can trigger automatic lookups using channel names, IDs or emote IDs. Services include [7TV](https://7tv.app/legal/privacy), [BetterTTV](https://betterttv.com/privacy) including FrankerFaceZ emotes, Twitch and Kick content servers, [emotes.adamcy.pl](https://emotes.adamcy.pl/) and [DecAPI](https://decapi.me/) for Twitch viewer counts. Close the channel to stop ongoing chat lookups. Guest use still makes network requests.
+- The app checks [GitHub Releases](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) at startup, approximately every four hours and on request. It downloads an update when you choose to install it. Update requests do not include chat text, channel lists or streaming credentials.
+- Signing happens during release preparation. The app does not send user data to SignPath.
+
+## Local data and controls
+
+Rusterino keeps drafts, chat history, message recall and suggestions in memory. Copying text puts it on the Windows clipboard, where clipboard history or synchronization may retain it.
+
+Under `%LOCALAPPDATA%\Rusterino`, the app saves tabs and zoom, pause settings, favorite and recent emote identifiers, and saved logins protected with Windows DPAPI. Optional `providers.json` API settings are plain text and may contain secrets. Keep this folder private. Settings persist across updates.
+
+Use **Accounts → Sign out** to remove a saved login. Revoke access separately in the provider's account settings, including [Google permissions](https://myaccount.google.com/permissions). To erase local app data, exit Rusterino and delete its data folder. This does not remove messages already sent to a service. Use the service's own deletion tools.
+
+## Uninstall and contact
+
+Close Rusterino. Delete the portable executable, any adjacent update backup ending in `.previous`, downloaded archives and the data folder above. Remove any environment variables you set separately.
+
+For general questions, contact the maintainer through [Rusterino issues](https://github.com/FahadArfin/Rusterino/issues). Issues are public. Never include tokens, private chats or settings files.
