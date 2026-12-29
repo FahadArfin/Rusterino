@@ -35,6 +35,8 @@ use windows_sys::Win32::{
 };
 const BG: u32 = 0x0b0b0d;
 const PANEL: u32 = 0x1b1b1f;
+const COMPOSER_HEIGHT: i32 = 56;
+const EMOTE_BUTTON_WIDTH: i32 = 40;
 const FIELD: u32 = 0x151517;
 const MUTED: u32 = 0xa7aabb;
 const WHITE: u32 = 0xf1f1f6;
@@ -487,7 +489,14 @@ impl App {
     }
     unsafe fn resize(&self, w: i32, h: i32) {
         MoveWindow(self.channel, 138, 51, (w - 277).max(30), 24, 1);
-        MoveWindow(self.input, 27, h - 51, (w - 95).max(50), 26, 1);
+        MoveWindow(
+            self.input,
+            6,
+            h - COMPOSER_HEIGHT + 7,
+            (w - EMOTE_BUTTON_WIDTH - 6).max(50),
+            26,
+            1,
+        );
         self.place_search(w, h);
         self.panel.resize(w);
     }
@@ -1015,7 +1024,7 @@ impl App {
                 )
             }
             let saved = SaveDC(dc);
-            let edge = h - 74;
+            let edge = h - COMPOSER_HEIGHT;
             let banner = if r.scroll.paused() { scroll::BANNER } else { 0 };
             IntersectClipRect(dc, 0, 94, w, edge);
             let mut bottom = edge - 5;
@@ -1369,7 +1378,7 @@ impl App {
                 rect(
                     dc,
                     12,
-                    edge - 1,
+                    edge - 2,
                     ((w - 24) as f32 * progress).round() as i32,
                     2,
                     0x60afff,
@@ -1420,24 +1429,35 @@ impl App {
             } else {
                 h
             };
-            round(dc, 12, h - 109, w - 24, 30, 7, 0x232326, 0x47474b);
-            label(dc, 22, h - 109, w - 44, 30, notice, 0xffc094, false);
+            round(
+                dc,
+                12,
+                h - COMPOSER_HEIGHT - 35,
+                w - 24,
+                30,
+                7,
+                0x232326,
+                0x47474b,
+            );
+            label(
+                dc,
+                22,
+                h - COMPOSER_HEIGHT - 35,
+                w - 44,
+                30,
+                notice,
+                0xffc094,
+                false,
+            );
         }
-        round(
-            dc,
-            12,
-            h - 67,
-            w - 24,
-            56,
-            12,
-            FIELD,
-            if self.picker.open { 0x996040 } else { 0x636367 },
-        );
+        let top = h - COMPOSER_HEIGHT;
+        rect(dc, 0, top, w, COMPOSER_HEIGHT, FIELD);
+        rect(dc, 0, top, w, 1, 0x353538);
         glyph::smile(
             dc,
-            w - 41,
-            h - 39,
-            12,
+            w - EMOTE_BUTTON_WIDTH / 2,
+            h - 17,
+            10,
             if self.picker.open { ACCENT } else { WHITE },
         );
 
@@ -1539,8 +1559,8 @@ impl App {
             return;
         }
 
-        if y >= h - 74 {
-            if x >= w - 69 {
+        if y >= h - COMPOSER_HEIGHT {
+            if x >= w - EMOTE_BUTTON_WIDTH {
                 if self.picker.open {
                     self.close_picker()
                 } else {
@@ -1562,11 +1582,11 @@ impl App {
             .rooms
             .get(self.active)
             .is_some_and(|r| r.scroll.paused());
-        if paused && y >= h - 74 - scroll::BANNER {
+        if paused && y >= h - COMPOSER_HEIGHT - scroll::BANNER {
             self.resume_live();
             return;
         }
-        let notice_top = h - 110 - if paused { scroll::BANNER } else { 0 };
+        let notice_top = h - COMPOSER_HEIGHT - 36 - if paused { scroll::BANNER } else { 0 };
         if y >= notice_top && !self.notice.is_empty() {
             self.notice.clear();
             self.update();
@@ -1711,14 +1731,14 @@ impl App {
     unsafe fn context(&mut self, x: i32, y: i32) {
         let mut bounds = RECT::default();
         GetClientRect(self.hw, &mut bounds);
-        if !(94..bounds.bottom - 74).contains(&y) {
+        if !(94..bounds.bottom - COMPOSER_HEIGHT).contains(&y) {
             return;
         }
         if self
             .rooms
             .get(self.active)
             .is_some_and(|r| r.scroll.paused())
-            && y >= bounds.bottom - 74 - scroll::BANNER
+            && y >= bounds.bottom - COMPOSER_HEIGHT - scroll::BANNER
         {
             return;
         }
@@ -2394,7 +2414,7 @@ pub unsafe fn run() {
                 if y < 32 {
                     continue;
                 }
-                if !a.picker.open && (94..client.bottom - 74).contains(&y) {
+                if !a.picker.open && (94..client.bottom - COMPOSER_HEIGHT).contains(&y) {
                     a.copy_chat()
                 } else {
                     a.click(x, y)

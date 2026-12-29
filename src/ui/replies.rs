@@ -197,7 +197,7 @@ pub(super) unsafe fn check(
     let dc = GetDC(a.hw);
     a.paint(dc, 640, 410);
     assert!(a.message_buttons.is_empty());
-    let y = 410 - 79 - 16;
+    let y = 410 - COMPOSER_HEIGHT - 5 - 16;
     let pick = |a: &mut App, y| {
         a.pointer = Some((120, y));
         a.paint(dc, 640, 410);

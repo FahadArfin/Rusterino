@@ -42,7 +42,7 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
     a.scroll(3);
     a.paint(dc, w, h);
     assert!(a.rooms[a.active].scroll.paused());
-    a.click(w / 2, h - 90);
+    a.click(w / 2, h - COMPOSER_HEIGHT - BANNER / 2);
     assert!(a.rooms[a.active].scroll.moving());
     a.scroll(3);
     assert!(a.rooms[a.active].scroll.paused());

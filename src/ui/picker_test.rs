@@ -36,7 +36,9 @@ pub(super) unsafe fn check(a: &mut App) {
     let input = a.input;
     set(input, "😄 edit tail");
     SendMessageW(input, 0xb1, 3, 7); // Select "edit" in UTF-16.
-    a.open_picker();
+    let mut bounds = RECT::default();
+    GetClientRect(a.hw, &mut bounds);
+    a.click(bounds.right - EMOTE_BUTTON_WIDTH / 2, bounds.bottom - 17);
     assert!(a.picker.open);
     set(a.search, "pOG");
     a.refresh_picker();
