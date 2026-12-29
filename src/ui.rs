@@ -10,6 +10,7 @@ mod picker;
 mod picker_test;
 mod replies;
 mod scroll;
+mod settings;
 mod tabs;
 use crate::{
     auth,
@@ -68,6 +69,9 @@ unsafe fn rect(dc: HDC, x: i32, y: i32, w: i32, h: i32, c: u32) {
     DeleteObject(b);
 }
 unsafe fn font(n: i32, bold: bool) -> HFONT {
+    face(n, bold, "Segoe UI")
+}
+unsafe fn face(n: i32, bold: bool, name: &str) -> HFONT {
     CreateFontW(
         -n,
         0,
@@ -82,7 +86,7 @@ unsafe fn font(n: i32, bold: bool) -> HFONT {
         0,
         5,
         0,
-        wide("Segoe UI").as_ptr(),
+        wide(name).as_ptr(),
     )
 }
 unsafe fn label(dc: HDC, x: i32, y: i32, w: i32, h: i32, t: &str, c: u32, center: bool) {
@@ -251,6 +255,7 @@ unsafe extern "system" fn composer_proc(
                     match _id {
                         1 => s,
                         2 => "Search emotes",
+                        4 => "Find a setting   (Ctrl+F)",
                         _ => "Channel or live URL",
                     },
                     0x96969e,
@@ -264,6 +269,7 @@ unsafe extern "system" fn composer_proc(
     result
 }
 struct Room {
+    limit: usize,
     catalog: crate::catalog::Catalog,
     metrics: crate::metrics::Metrics,
     dismissed: Option<String>,
@@ -314,6 +320,7 @@ impl Room {
         events: Receiver<Event>,
     ) -> Self {
         Self {
+            limit: settings::DEFAULT_LIMIT,
             glide: Glide::default(),
             arrivals: 0,
             linked: vec![],
@@ -368,7 +375,7 @@ impl Room {
                         self.glide.pending += 1
                     }
                     self.lines.push_back(l);
-                    if self.lines.len() > 350 {
+                    if self.lines.len() > self.limit {
                         self.lines.pop_front();
                     }
                 }
@@ -403,6 +410,8 @@ enum Account {
     Done(usize, Result<Login>),
 }
 struct App {
+    prefs: settings::Prefs,
+    panel: settings::Panel,
     pacing: pacing::Settings,
     hover_since: Option<Instant>,
     next_preview: Instant,
@@ -462,6 +471,7 @@ impl App {
         MoveWindow(self.channel, 138, 51, (w - 277).max(30), 24, 1);
         MoveWindow(self.input, 27, h - 51, (w - 95).max(50), 26, 1);
         self.place_search(w, h);
+        self.panel.resize(w);
     }
     unsafe fn zoom(&mut self, n: i32) {
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -470,8 +480,8 @@ impl App {
         self.size = n.clamp(10, 36);
         DeleteObject(self.normal);
         DeleteObject(self.bold);
-        self.normal = font(self.size, false);
-        self.bold = font(self.size, true);
+        self.normal = face(self.size, false, self.prefs.font());
+        self.bold = face(self.size, true, self.prefs.font());
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
@@ -605,47 +615,9 @@ impl App {
         choice as usize
     }
     unsafe fn accounts(&mut self) {
-        let mut items = Vec::new();
-        for (i, site) in SITES.iter().enumerate() {
-            items.push(if self.logins[i].token.is_empty() {
-                format!("Sign in to {site:?}")
-            } else {
-                format!("Sign out • {}", self.logins[i].name)
-            })
-        }
-        items.push("API settings…".into());
-        items.push("Reconnect current channel".into());
-        items.push(format!(
-            "Check for updates   •   v0.2.{}",
-            crate::update::build()
-        ));
-        items.push(format!("Chat pausing   •   {:?}…", self.pacing.mode));
-        let n = self.menu(&items, self.width() - 195, 48);
-        if n == 7 {
-            self.pacing_menu(self.width() - 235, 48);
-            return;
-        }
-        if n == 6 {
-            self.check(true);
-            return;
-        }
-        if n == 4 {
-            auth::settings();
-            self.say("Save providers.json, then sign in or reconnect");
-            return;
-        }
-        if n == 5 {
-            if let Some(r) = self.rooms.get_mut(self.active) {
-                r.reconnect(self.logins[r.site as usize].clone());
-            }
-            self.notice.clear();
-            self.update();
-            return;
-        }
-        if n == 0 {
-            return;
-        }
-        let i = n - 1;
+        self.open_panel(settings::Page::Accounts);
+    }
+    unsafe fn toggle_account(&mut self, i: usize) {
         if self.refreshing[i] {
             self.say("Restoring login…");
             return;
@@ -755,7 +727,8 @@ impl App {
             return;
         };
         let winner = room.trend(now);
-        let display = winner.is_some()
+        let display = self.prefs.suggestions
+            && winner.is_some()
             && winner != room.dismissed.as_deref()
             && GetWindowTextLengthW(self.input) == 0;
         offer(self.input, if display { winner } else { None });
@@ -878,9 +851,14 @@ impl App {
             self.notice.clear();
             dirty = true
         }
+        let settings_dirty = dirty;
         for (i, r) in self.rooms.iter_mut().enumerate() {
             let combined = r.combined;
-            dirty |= r.poll(self.active == i, self.testing, &self.logins);
+            dirty |= r.poll(
+                !self.panel.open && self.active == i,
+                self.testing,
+                &self.logins,
+            );
             if self.active == i && combined != r.combined {
                 r.placeholder();
                 self.selection = Selection::default();
@@ -888,6 +866,23 @@ impl App {
             }
         }
         let mut cursor = POINT::default();
+        if self.panel.open {
+            if self.fast {
+                self.fast = false;
+                SetTimer(self.hw, 1, 65, None);
+            }
+            let next = (!self.testing
+                && GetCursorPos(&mut cursor) != 0
+                && WindowFromPoint(cursor) == self.hw
+                && ScreenToClient(self.hw, &mut cursor) != 0)
+                .then_some((cursor.x, cursor.y));
+            let changed = next != self.pointer;
+            self.pointer = next;
+            if settings_dirty || changed {
+                self.update();
+            }
+            return;
+        }
         let hover = !self.joining
             && !self.testing
             && GetCursorPos(&mut cursor) != 0
@@ -943,14 +938,22 @@ impl App {
         let prev = SelectObject(dc, bmp);
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, self.small);
-        rect(dc, 0, 0, w, h, BG);
+        rect(dc, 0, 0, w, h, self.prefs.background());
         chrome::paint(
             dc,
             w,
-            self.logins.iter().any(|l| !l.token.is_empty()),
+            self.panel.open,
             self.release.is_some(),
             self.downloading,
         );
+        if self.panel.open {
+            self.paint_panel(dc, w, h);
+            BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, prev);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            return;
+        }
         SelectObject(dc, self.small);
         if self.joining {
             round(dc, 12, 42, 110, 39, 9, PANEL, 0x48484c);
@@ -1006,7 +1009,7 @@ impl App {
             });
             let mixed = r
                 .combined
-                .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true));
+                .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true, r.limit));
             let single = (!r.combined)
                 .then(|| r.held.iter().chain(&r.lines))
                 .into_iter()
@@ -1022,10 +1025,11 @@ impl App {
                 } else {
                     &r.linked.iter().find(|s| s.site == source).unwrap().icons
                 };
-                let personal = replies::personal(l, &self.logins[source as usize]);
-                let lineh = self.size + 9;
+                let personal =
+                    self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
+                let lineh = self.size + self.prefs.spacing();
                 let mut spans = Vec::new();
-                let mut x = if l.moderator || l.subscriber {
+                let mut x = if self.prefs.badges && (l.moderator || l.subscriber) {
                     14 + self.size
                 } else {
                     14
@@ -1040,7 +1044,7 @@ impl App {
                 }
                 let mut add = |word: &str, bold: bool| {
                     let tagged = !bold && replies::mention(word).is_some();
-                    let url = if bold || tagged {
+                    let url = if bold || tagged || !self.prefs.emotes {
                         None
                     } else {
                         l.icons.get(word).or_else(|| icons.get(word))
@@ -1110,7 +1114,7 @@ impl App {
                 self.frozen_shift = r.glide.position(now)
             }
             let shift = self.frozen_shift;
-            let lineh = self.size + 9;
+            let lineh = self.size + self.prefs.spacing();
             for (l, base, height, spans, personal) in rows {
                 let bottom = base + shift;
                 if bottom >= edge {
@@ -1144,9 +1148,9 @@ impl App {
                     );
                     badge_x += self.size + 5;
                 }
-                if l.moderator {
+                if self.prefs.badges && l.moderator {
                     glyph::sword(dc, badge_x, bottom + 3 + lineh / 2, badge, 0x64e680)
-                } else if l.subscriber {
+                } else if self.prefs.badges && l.subscriber {
                     glyph::star(dc, badge_x, bottom + 3 + lineh / 2, badge, 0xd09cff, true)
                 }
                 for (index, (x, row, width, word, bold, tagged, url)) in
@@ -1367,10 +1371,25 @@ impl App {
         let (w, h) = (r.right, r.bottom);
         if y < 32 {
             match chrome::click(self.hw, x, y, self.release.is_some()) {
-                1 => self.accounts(),
-                2 => self.begin_update(),
+                1 => {
+                    if self.panel.open {
+                        self.close_panel()
+                    } else {
+                        self.open_panel(settings::Page::Appearance)
+                    }
+                }
+                2 => {
+                    if self.panel.open {
+                        self.close_panel()
+                    }
+                    self.begin_update()
+                }
                 _ => {}
             }
+            return;
+        }
+        if self.panel.open {
+            self.panel_click(x, y, w, h);
             return;
         }
         if y < 94 {
@@ -1637,6 +1656,17 @@ impl App {
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
+        if ctrl && k == 188 {
+            if self.panel.open {
+                self.close_panel()
+            } else {
+                self.open_panel(settings::Page::Appearance)
+            }
+            return true;
+        }
+        if self.panel.open {
+            return self.panel_key(k, ctrl);
+        }
         if ctrl
             && !focus.is_null()
             && [self.input, self.channel, self.search].contains(&focus)
@@ -1756,6 +1786,9 @@ unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
         WM_COMMAND if w >> 16 == 0x300 && l != 0 => {
             // A native edit may repaint only the characters that changed.
             // Clear the entire ghost, including its Tab hint, on the first edit.
+            if GetDlgCtrlID(l as HWND) == 102 {
+                InvalidateRect(hw, null(), 0);
+            }
             if GetDlgCtrlID(l as HWND) == 101 {
                 offer(l as HWND, None)
             }
@@ -1896,7 +1929,19 @@ pub unsafe fn run() {
         0
     );
     let (account_tx, account_rx) = channel_pair();
+    let find = edit("");
+    ShowWindow(find, SW_HIDE);
+    SendMessageW(find, WM_SETFONT, body_font as usize, 1);
+    SendMessageW(find, 0xc5, 80, 0);
+    SetWindowLongPtrW(find, GWLP_ID, 102);
+    windows_sys::Win32::UI::Shell::SetWindowSubclass(find, Some(composer_proc), 4, 0);
     let mut a = Box::new(App {
+        prefs: if testing {
+            Default::default()
+        } else {
+            settings::Prefs::load()
+        },
+        panel: settings::Panel::new(find),
         pacing: if testing {
             Default::default()
         } else {
@@ -1954,6 +1999,7 @@ pub unsafe fn run() {
     let mut bounds = RECT::default();
     GetClientRect(hw, &mut bounds);
     a.resize(bounds.right, bounds.bottom);
+    a.zoom(a.size);
     if !testing {
         for (i, site) in SITES.into_iter().enumerate() {
             if auth::saved(site) {
@@ -2177,6 +2223,7 @@ pub unsafe fn run() {
                     scroll::check(&mut a, bounds.right, bounds.bottom);
                     completion::check_shortcuts(a.input);
                     pacing::check(&mut a, bounds.right, bounds.bottom);
+                    settings::check(&mut a);
                     DestroyWindow(hw);
                 } else {
                     a.tick()
@@ -2202,6 +2249,9 @@ pub unsafe fn run() {
             }
             WM_LBUTTONUP if msg.hwnd == hw && a.selection.anchor.is_some() => {
                 a.finish_selection(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                continue;
+            }
+            WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONUP if msg.hwnd == hw && a.panel.open => {
                 continue;
             }
             WM_LBUTTONDBLCLK if msg.hwnd == hw => {
@@ -2232,12 +2282,14 @@ pub unsafe fn run() {
             }
             WM_MOUSEWHEEL => {
                 let d = ((msg.wParam >> 16) as i16 as i32).signum();
-                if a.picker.open {
+                if a.panel.open {
+                    a.panel_scroll(-d * 94)
+                } else if a.picker.open {
                     a.picker_scroll(-d * 120)
                 } else if GetKeyState(17) < 0 {
                     a.zoom(a.size + d)
                 } else {
-                    a.scroll(3 * d)
+                    a.scroll(a.prefs.wheel * d)
                 }
                 continue;
             }

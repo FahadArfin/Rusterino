@@ -15,9 +15,9 @@ Rusterino connects directly to chat and content providers. The project runs no c
 
 Rusterino keeps drafts, chat history, message recall and suggestions in memory. Copying text puts it on the Windows clipboard, where clipboard history or synchronization may retain it.
 
-Under `%LOCALAPPDATA%\Rusterino`, the app saves tabs and zoom, pause settings, favorite and recent emote identifiers, and saved logins protected with Windows DPAPI. Optional `providers.json` API settings are plain text and may contain secrets. Keep this folder private. Settings persist across updates.
+Under `%LOCALAPPDATA%\Rusterino`, the app saves tabs and zoom, appearance, chat history limits, pause settings, favorite and recent emote identifiers, and saved logins protected with Windows DPAPI. Optional `providers.json` API settings are plain text and may contain secrets. Keep this folder private. Settings persist across updates.
 
-Use **Accounts → Sign out** to remove a saved login. Revoke access separately in the provider's account settings, including [Google permissions](https://myaccount.google.com/permissions). To erase local app data, exit Rusterino and delete its data folder. This does not remove messages already sent to a service. Use the service's own deletion tools.
+Use **Settings → Accounts → Sign out** to remove a saved login. Revoke access separately in the provider's account settings, including [Google permissions](https://myaccount.google.com/permissions). To erase local app data, exit Rusterino and delete its data folder. This does not remove messages already sent to a service. Use the service's own deletion tools.
 
 ## Uninstall and contact
 

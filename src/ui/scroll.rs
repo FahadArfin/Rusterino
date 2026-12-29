@@ -140,7 +140,11 @@ impl Room {
         } else {
             self.lines.len()
         };
-        if self.scroll.offset > 0. && next < 350. && len > 350 && next < incoming as f32 {
+        if self.scroll.offset > 0.
+            && next < self.limit as f32
+            && len > self.limit
+            && next < incoming as f32
+        {
             // A reader who scrolls into the newer batch gets a fresh buffer.
             self.live();
         }
@@ -169,7 +173,7 @@ impl Room {
         if self.held.is_empty() {
             return;
         }
-        let keep = 350usize.saturating_sub(self.lines.len());
+        let keep = self.limit.saturating_sub(self.lines.len());
         self.held.drain(..self.held.len().saturating_sub(keep));
         self.held.append(&mut self.lines);
         self.lines = std::mem::take(&mut self.held);
@@ -191,7 +195,7 @@ impl Room {
                 self.sources()
                     .map(|s| s.lines.len())
                     .sum::<usize>()
-                    .min(350)
+                    .min(self.limit)
             } else {
                 self.lines.len()
             } as f32;
@@ -204,12 +208,12 @@ impl Room {
                 self.sources()
                     .map(|s| newer(&s.held))
                     .sum::<usize>()
-                    .min(350)
+                    .min(self.limit)
                     + self
                         .sources()
                         .map(|s| newer(&s.lines))
                         .sum::<usize>()
-                        .min(350)
+                        .min(self.limit)
             } else {
                 newer(&self.held) + newer(&self.lines)
             };

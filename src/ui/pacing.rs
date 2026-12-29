@@ -11,13 +11,13 @@ pub(super) enum Mode {
     Balanced,
     Relaxed,
 }
-const MODES: [Mode; 4] = [Mode::Off, Mode::Light, Mode::Balanced, Mode::Relaxed];
+pub(super) const MODES: [Mode; 4] = [Mode::Off, Mode::Light, Mode::Balanced, Mode::Relaxed];
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
     pub mode: Mode,
-    hover: bool,
+    pub(super) hover: bool,
 }
 
 impl Settings {
@@ -154,6 +154,9 @@ impl App {
             5 => self.pacing.hover = !self.pacing.hover,
             _ => return,
         }
+        self.apply_pacing();
+    }
+    pub(super) unsafe fn apply_pacing(&mut self) -> bool {
         self.hover_since = None;
         if let Some(room) = self.rooms.get_mut(self.active)
             && room.scroll.automatic()
@@ -162,8 +165,10 @@ impl App {
         }
         if !self.testing && self.pacing.save(&auth::dir().join("pausing.json")).is_err() {
             self.say("Chat pausing changed for this session only");
+            return false;
         }
         self.update();
+        true
     }
     pub(super) fn hover_pause(&mut self, now: Instant) -> bool {
         if self.pacing.hover

@@ -163,6 +163,7 @@ impl Room {
             self.live()
         }
         let mut next = Room::new(self.site, self.name.clone(), login);
+        next.limit = self.limit;
         next.draft = std::mem::take(&mut self.draft);
         next.reply = self.reply.take();
         next.linked = std::mem::take(&mut self.linked);
@@ -180,8 +181,12 @@ impl Room {
             self.sources()
                 .map(|s| s.lines.len())
                 .sum::<usize>()
-                .min(350)
-                + self.sources().map(|s| s.held.len()).sum::<usize>().min(350)
+                .min(self.limit)
+                + self
+                    .sources()
+                    .map(|s| s.held.len())
+                    .sum::<usize>()
+                    .min(self.limit)
         } else {
             self.lines.len() + self.held.len()
         }
@@ -191,6 +196,7 @@ impl Room {
         lines: &'a VecDeque<Line>,
         linked: &'a [Room],
         combined: bool,
+        limit: usize,
     ) -> Vec<&'a Line> {
         let mut rows = Vec::new();
         for frozen in [true, false] {
@@ -201,14 +207,20 @@ impl Room {
                     rows.extend(if frozen { &s.held } else { &s.lines });
                 }
                 rows[start..].sort_unstable_by_key(|l: &&Line| l.seq);
-                let excess = (rows.len() - start).saturating_sub(350);
+                let excess = (rows.len() - start).saturating_sub(limit);
                 rows.drain(start..start + excess);
             }
         }
         rows
     }
     pub(super) fn visible(&self) -> Vec<&Line> {
-        Self::timeline(&self.held, &self.lines, &self.linked, self.combined)
+        Self::timeline(
+            &self.held,
+            &self.lines,
+            &self.linked,
+            self.combined,
+            self.limit,
+        )
     }
     pub(super) fn poll(&mut self, active: bool, testing: bool, logins: &[Login; 3]) -> bool {
         let mut dirty = false;
@@ -296,7 +308,8 @@ impl App {
             self.say("Close a chat first • 8 channels maximum");
             return;
         }
-        let source = Room::new(site, name.clone(), self.logins[site as usize].clone());
+        let mut source = Room::new(site, name.clone(), self.logins[site as usize].clone());
+        source.limit = self.prefs.limit;
         if let Some(i) = target.or_else(|| {
             self.rooms
                 .iter()

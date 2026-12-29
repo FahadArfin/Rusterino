@@ -11,7 +11,7 @@ const ORANGE: u32 = 0xff813b;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
-    Account,
+    Settings,
     Update,
     Minimize,
     Maximize,
@@ -23,29 +23,28 @@ enum Action {
 thread_local! {
     static HOVER: Cell<Option<Action>> = const { Cell::new(None) };
     static UPDATE: Cell<bool> = const { Cell::new(false) };
-    static SIGNED_IN: Cell<bool> = const { Cell::new(false) };
     static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Caption {
     controls: i32,
-    account: i32,
-    account_width: i32,
+    settings: i32,
+    settings_width: i32,
     update: i32,
     update_width: i32,
 }
 
 impl Caption {
-    fn new(width: i32, signed_in: bool) -> Self {
+    fn new(width: i32) -> Self {
         let controls = width - BUTTON * 3;
-        let account_width = if signed_in { 102 } else { 88 };
-        let account = controls - 26 - account_width;
+        let settings_width = 36;
+        let settings = controls - 16 - settings_width;
         let update_width = if width < 520 { 80 } else { 94 };
         Self {
             controls,
-            account,
-            account_width,
-            update: account - update_width - 8,
+            settings,
+            settings_width,
+            update: settings - update_width - 8,
             update_width,
         }
     }
@@ -62,8 +61,8 @@ impl Caption {
                 _ => None,
             };
         }
-        if (self.account..self.account + self.account_width).contains(&x) {
-            return Some(Action::Account);
+        if (self.settings..self.settings + self.settings_width).contains(&x) {
+            return Some(Action::Settings);
         }
         if update && (self.update..self.update + self.update_width).contains(&x) {
             return Some(Action::Update);
@@ -75,7 +74,7 @@ impl Caption {
 unsafe fn action_at(hwnd: HWND, x: i32, y: i32, update: bool) -> Option<Action> {
     let mut bounds = RECT::default();
     GetClientRect(hwnd, &mut bounds);
-    Caption::new(bounds.right, SIGNED_IN.get()).action(x, y, update)
+    Caption::new(bounds.right).action(x, y, update)
 }
 
 unsafe fn hover(hwnd: HWND, next: Option<Action>) {
@@ -98,10 +97,9 @@ unsafe fn hover(hwnd: HWND, next: Option<Action>) {
     InvalidateRect(hwnd, &bounds, 0);
 }
 
-pub(super) unsafe fn paint(dc: HDC, w: i32, signed_in: bool, update: bool, downloading: bool) {
+pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, downloading: bool) {
     UPDATE.set(update);
-    SIGNED_IN.set(signed_in);
-    let cap = Caption::new(w, signed_in);
+    let cap = Caption::new(w);
     let over = HOVER.get();
     let saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -153,30 +151,46 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, signed_in: bool, update: bool, downl
             true,
         );
     }
-    let hot = over == Some(Action::Account);
-    round(
-        dc,
-        cap.account,
-        3,
-        cap.account_width,
-        25,
-        8,
-        if hot { 0x2a2a2e } else { 0x151517 },
-        if hot { 0x68686c } else { 0x424245 },
+    let hot = over == Some(Action::Settings);
+    if hot || panel_open {
+        round(dc, cap.settings + 2, 2, 32, 27, 7, 0x27272d, 0x27272d);
+    }
+    SelectObject(dc, symbols);
+    let gear = CreateFontW(
+        -19,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe MDL2 Assets").as_ptr(),
     );
+    SelectObject(dc, gear);
     label(
         dc,
-        cap.account + 32,
-        3,
-        cap.account_width - 36,
-        24,
-        if signed_in { "Accounts" } else { "Sign in" },
-        INK,
-        false,
+        cap.settings,
+        0,
+        cap.settings_width,
+        31,
+        "\u{e713}",
+        if panel_open {
+            ORANGE
+        } else if hot {
+            INK
+        } else {
+            0xc8c8d0
+        },
+        true,
     );
-    rect(dc, cap.controls - 10, 6, 1, 19, 0x48484a);
-    glyph::user(dc, cap.account + 18, 15, 9, INK);
     SelectObject(dc, symbols);
+    DeleteObject(gear);
     for (i, (action, symbol)) in [
         (Action::Minimize, "\u{e921}"),
         (
@@ -217,7 +231,7 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, signed_in: bool, update: bool, downl
 
 pub(super) unsafe fn click(hwnd: HWND, x: i32, y: i32, update: bool) -> u8 {
     let cmd = match action_at(hwnd, x, y, update) {
-        Some(Action::Account) => return 1,
+        Some(Action::Settings) => return 1,
         Some(Action::Update) => return 2,
         Some(Action::Minimize) => SC_MINIMIZE,
         Some(Action::Maximize) if IsZoomed(hwnd) != 0 => SC_RESTORE,
@@ -360,7 +374,7 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
                 return Some(hit as isize);
             }
             let drag = p.y < HEIGHT
-                && Caption::new(r.right, SIGNED_IN.get())
+                && Caption::new(r.right)
                     .action(p.x, p.y, UPDATE.get())
                     .is_none();
             return Some(if drag { HTCAPTION } else { HTCLIENT } as isize);
@@ -381,13 +395,13 @@ mod tests {
     #[test]
     fn chrome_controls_and_edges() {
         for w in [480, 722, 1440] {
-            for signed_in in [true, false] {
-                let c = Caption::new(w, signed_in);
+            {
+                let c = Caption::new(w);
                 assert!(c.update >= if w < 520 { 124 } else { 138 });
                 assert_eq!(c.action(60, 16, true), None);
                 assert_eq!(c.action(c.update + 15, 16, false), None);
                 assert_eq!(c.action(c.update + 15, 16, true), Some(Action::Update));
-                assert_eq!(c.action(c.account + 12, 16, true), Some(Action::Account));
+                assert_eq!(c.action(c.settings + 12, 16, true), Some(Action::Settings));
                 assert_eq!(c.action(w - 110, 16, false), Some(Action::Minimize));
                 assert_eq!(c.action(w - 66, 16, false), Some(Action::Maximize));
                 assert_eq!(c.action(w - 22, 16, false), Some(Action::Close));

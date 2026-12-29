@@ -73,8 +73,8 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 
 - **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions.
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text and emote size. **Ctrl+0** resets zoom.
-- Scroll up or press **Page Up** to pause while new messages keep arriving. Click **More messages below** or press **End** to glide back to live chat. Scroll up again to stop the glide. While paused, each source keeps up to 350 previous messages and the latest 350 incoming messages.
-- Open **Sign in** in the title bar to connect an account. Press **Enter** in the message field to send.
+- Scroll up or press **Page Up** to pause while new messages keep arriving. Click **More messages below** or press **End** to glide back to live chat. Scroll up again to stop the glide. By default, each paused source keeps up to 350 previous messages and the latest 350 incoming messages.
+- Open **Settings → Accounts** from the title bar gear to connect an account. Press **Enter** in the message field to send.
 - Mentions appear in blue. Messages tagging your signed-in handle and Twitch replies to you stay highlighted in blue. Click a message to reveal Reply and Copy. Click the arrow, type your reply and press **Enter** to send. Press **Esc** to cancel without clearing your draft.
 - In combined chat, replying switches the composer to the original platform and restores that platform’s draft. Twitch and Kick use the original message ID when available. YouTube and messages without a supported ID use a plain @mention of the sender. YouTube display names may differ from handles.
 - Hover over the selected tab to see compact counts for the selected platform. The red eye shows viewers when available. The people icon counts distinct accounts seen chatting in the last five minutes, starting when you connect. A red dot means at least one linked stream reported a live viewer count. Counts refresh about once a minute and can be unavailable. Click the signal icon for channel status.
@@ -82,6 +82,17 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 - Sign in to all three platforms to use **Combine chats**. Each message has a platform icon. Enter sends only to the platform shown on the tab. Choose **Show** for another platform and combine again to change the destination. Drafts stay separate.
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
+
+## Settings
+
+Click the title bar gear or press **Ctrl+,**. Use **Ctrl+F** to search across all categories, **Ctrl+Tab** to switch categories and **Tab** to move between rows. Adjust a value with **← / →** or activate a control with **Enter**. **Esc** clears a search, then closes Settings. Incoming messages continue to arrive while you browse.
+
+- **Appearance** previews chat backgrounds, fonts, text size, spacing and badges.
+- **Messages** controls mention highlighting, emote images, trending suggestions and chat pausing.
+- **Buffers** adjusts wheel speed and history. Pick 100, 200, 350, 500 or 1,000 messages per buffer. Lowering the limit discards older messages immediately. A manual pause can hold an additional buffer per source.
+- **Accounts** manages sign-in and API configuration. **Application** provides reconnect and update checks.
+
+Settings save locally in `%LOCALAPPDATA%\Rusterino`. Appearance and chat preferences use `preferences.json`. Zoom stays with your saved tabs and pausing uses `pausing.json`.
 
 ## Message field shortcuts
 
@@ -109,7 +120,7 @@ Selecting or completing an emote never sends the message. Review your draft and 
 
 ## Adaptive chat pausing
 
-Right-click the signal bars or open **Sign in / Accounts → Chat pausing**. The setting applies to all tabs and is saved in `%LOCALAPPDATA%\Rusterino\pausing.json`. **Balanced** is the default. Choose **Off** for normal continuous scrolling.
+Right-click the signal bars or open **Settings → Messages → Adaptive pause**. The setting applies to all tabs and is saved in `%LOCALAPPDATA%\Rusterino\pausing.json`. **Balanced** is the default. Choose **Off** for normal continuous scrolling.
 
 | Live messages in the last second | Light | Balanced | Relaxed |
 | --- | ---: | ---: | ---: |
@@ -139,13 +150,13 @@ The app counts the latest live message from each of the last 24 distinct account
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open the account menu and select **Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 
 ## Accounts
 
-Open **Sign in** or **Accounts** and choose a provider. When that service is configured, Rusterino opens its official consent page in your default browser. Approve access and return to Rusterino. A regular browser login alone does not link your account.
+Open **Settings → Accounts** and choose a provider. When that service is configured, Rusterino opens its official consent page in your default browser. Approve access and return to Rusterino. A regular browser login alone does not link your account.
 
 If the app says a client ID is missing, that service has not been configured for this release. To use your own developer registration, choose **API settings** and save the corresponding values in `%LOCALAPPDATA%\Rusterino\providers.json`. Environment variables override local settings, which override bundled public IDs. Do not enter account passwords. Keep this plaintext file private.
 
@@ -154,7 +165,7 @@ Rusterino stores access and refresh tokens separately using Windows DPAPI for th
 
 | Service | Setup |
 | --- | --- |
-| Twitch | Guest viewing works immediately. Official Windows releases from v0.2.19 include the public client ID. Choose **Sign in → Sign in to Twitch**, authorize Rusterino in your browser and return to the app. Leave `TWITCH_CLIENT_ID` blank unless you want your own registration. Older registrations can use device activation with `"TWITCH_DEVICE_FLOW": "1"` in API settings. |
+| Twitch | Guest viewing works immediately. Official Windows releases from v0.2.19 include the public client ID. Choose **Settings → Accounts → Twitch → Sign in**, authorize Rusterino in your browser and return to the app. Leave `TWITCH_CLIENT_ID` blank unless you want your own registration. Older registrations can use device activation with `"TWITCH_DEVICE_FLOW": "1"` in API settings. |
 | Kick | Guest viewing polls recent messages every three seconds and can miss messages. Local sign-in uses `KICK_CLIENT_ID` and `KICK_CLIENT_SECRET`. |
 | YouTube | Guest viewing requires `YOUTUBE_API_KEY`. For sign-in use a Desktop OAuth client with `YOUTUBE_CLIENT_ID`. If your client requires a secret, set `YOUTUBE_CLIENT_SECRET` locally. [Chat polling](https://developers.google.com/youtube/data/reference/rest/v3/liveChatMessages/list) consumes project quota. |
 
@@ -188,7 +199,7 @@ Signing in or reconnecting restarts the relevant feeds and can clear chat histor
 
 The picker fetches images on demand for visible emotes. Small GIF and animated WebP emotes share a 4 MB budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
 
-The app limits history to 350 messages per source, eight sources, 192 cached images and bounded worker queues. Combined chat shows the latest 350 messages. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
+The default history is 350 messages per source. Combined chat uses the same display limit. The app supports eight sources, up to 192 cached images and bounded worker queues. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
 
 ## Build
 
