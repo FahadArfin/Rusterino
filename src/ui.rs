@@ -515,6 +515,7 @@ struct App {
     next_check: Option<Instant>,
     last_check: Option<settings::LastCheck>,
     checking: bool,
+    checked_this_session: bool,
     release: Option<crate::update::Release>,
     downloading: bool,
     normal_launch: bool,
@@ -821,8 +822,12 @@ impl App {
             .map_err(|_| "Could not save tabs")
     }
     unsafe fn begin_update(&mut self) {
-        if self.downloading {
+        if self.downloading || self.release.is_none() {
             return;
+        }
+        // Both update buttons use the same progress and error notices in chat.
+        if self.panel.open {
+            self.close_panel();
         }
         if self.pending || self.refreshing.contains(&true) {
             self.say("Finish sign-in before updating");
@@ -907,6 +912,7 @@ impl App {
             match a {
                 Account::Checked(result, manual, stamp) => {
                     self.checking = false;
+                    self.checked_this_session = true;
                     self.last_check = Some(stamp);
                     dirty = true;
                     match result {
@@ -917,7 +923,12 @@ impl App {
                                 self.say(&format!("Update 0.2.{number} available"))
                             }
                         }
-                        Ok(None) if manual => self.say("You have the latest build"),
+                        Ok(None) => {
+                            self.release = None;
+                            if manual {
+                                self.say("You have the latest build");
+                            }
+                        }
                         Err(_) if manual => self.say("Update check unavailable"),
                         _ => {}
                     }
@@ -1744,12 +1755,7 @@ impl App {
                         self.open_panel(settings::Page::Appearance)
                     }
                 }
-                2 => {
-                    if self.panel.open {
-                        self.close_panel()
-                    }
-                    self.begin_update()
-                }
+                2 => self.begin_update(),
                 _ if !self.panel.open && !self.joining && self.card.is_none() => {
                     self.tab_click(w, x)
                 }
@@ -2373,6 +2379,7 @@ pub unsafe fn run() {
         card: None,
         thread: None,
         checking: false,
+        checked_this_session: false,
         last_check: if testing {
             None
         } else {

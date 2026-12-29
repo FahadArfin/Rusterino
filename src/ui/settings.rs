@@ -294,6 +294,7 @@ enum Item {
     Durations,
     Api,
     Reconnect,
+    InstallUpdate,
     Updates,
     UpdateFrequency,
 }
@@ -421,7 +422,13 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         "Reconnect",
         "Restart the current channel connection",
     ),
-    (Application, Updates, "Check for updates", "Windows desktop"),
+    (
+        Application,
+        InstallUpdate,
+        "Update status",
+        "Check for updates and install the latest version",
+    ),
+    (Application, Updates, "Check for updates", ""),
     (
         Application,
         UpdateFrequency,
@@ -693,6 +700,7 @@ enum Control {
     Toggle(bool),
     Choice(usize),
     Button(&'static str),
+    Status,
 }
 use Control::*;
 impl App {
@@ -731,6 +739,24 @@ impl App {
             self.input
         });
         self.update();
+    }
+    fn update_status(&self) -> (String, u32) {
+        if self.downloading {
+            return ("Updating…".into(), MUTED);
+        }
+        if self.checking {
+            return ("Checking…".into(), MUTED);
+        }
+        if let Some(release) = &self.release {
+            return (format!("v0.2.{} available", release.number), 0x52df89);
+        }
+        if !self.checked_this_session {
+            return ("Not checked yet".into(), MUTED);
+        }
+        if self.last_check.as_ref().is_some_and(|check| check.failed) {
+            return ("Check failed".into(), ACCENT);
+        }
+        ("Up to date".into(), 0x52df89)
     }
     fn control(&self, key: Item) -> Control {
         let p = &self.prefs;
@@ -781,6 +807,10 @@ impl App {
             Reasons | Durations => Button("Edit"),
             Api => Button("Open"),
             Reconnect => Button("Reconnect"),
+            InstallUpdate if self.release.is_some() && !self.downloading && !self.checking => {
+                Button("Update")
+            }
+            InstallUpdate => Status,
             Updates => Button(if self.checking {
                 "Checking…"
             } else {
@@ -843,6 +873,12 @@ impl App {
                 for room in &mut self.rooms {
                     room.set_limit(p.limit);
                 }
+            }
+            InstallUpdate => {
+                if matches!(self.control(key), Button(_)) {
+                    self.begin_update();
+                }
+                return;
             }
             Updates => {
                 self.check(true);
@@ -1150,7 +1186,12 @@ impl App {
             let right = w - 29;
             match self.control(key) {
                 Toggle(_) => self.change(key, 0),
-                Button(_) if (right - 104..right).contains(&x) => self.change(key, 0),
+                Button(_)
+                    if (right - 104..right).contains(&x)
+                        && (key != InstallUpdate || (13..46).contains(&(pos - offset))) =>
+                {
+                    self.change(key, 0)
+                }
                 Choice(_) if (right - SELECT_WIDTH..right).contains(&x) => {
                     self.activate(key, offset, w, h)
                 }
@@ -1319,6 +1360,7 @@ impl App {
             }
             let action = self.control(key);
             let len = match action {
+                Status => 0,
                 Choice(_) => SELECT_WIDTH,
                 Button(_) => 104,
                 Toggle(_) => 40,
@@ -1330,7 +1372,15 @@ impl App {
             }
             let tw = right - len - tx - 6;
             SelectObject(dc, self.small);
-            let compact = tw < 190 && !matches!(key, LoginTo(_));
+            let compact =
+                key == Updates || (tw < 190 && !matches!(key, LoginTo(_) | InstallUpdate));
+            let status;
+            let (title, tint) = if key == InstallUpdate {
+                status = self.update_status();
+                (status.0.as_str(), status.1)
+            } else {
+                (title, WHITE)
+            };
             label(
                 dc,
                 tx,
@@ -1338,7 +1388,7 @@ impl App {
                 tw,
                 if compact { 58 } else { 22 },
                 title,
-                WHITE,
+                tint,
                 false,
             );
             SelectObject(dc, small);
@@ -1346,7 +1396,7 @@ impl App {
                 LoginTo(idx) if !self.logins[idx].name.is_empty() => {
                     format!("Signed in as {}", self.logins[idx].name)
                 }
-                Updates => format!("Rusterino v0.2.{}", crate::update::build()),
+                InstallUpdate => format!("Installed v0.2.{}", crate::update::build()),
                 Pause => match self.pacing.mode {
                     pacing::Mode::Off => "Continuous scrolling".into(),
                     pacing::Mode::Light => "Reading breaks up to 1 second".into(),
@@ -1427,6 +1477,13 @@ impl App {
                         orange,
                         true,
                     );
+                }
+                Status => {}
+                Button(text) if key == InstallUpdate => {
+                    round(dc, right - 104, y + 13, 104, 33, 8, 0x52df89, 0x52df89);
+                    glyph::update(dc, right - 84, y + 29, 8, 0x0d2617);
+                    SelectObject(dc, self.small);
+                    label(dc, right - 77, y + 13, 70, 33, text, 0x0d2617, true);
                 }
                 Button(text) => {
                     round(dc, right - 104, y + 13, 104, 33, 8, 0x2c2c34, 0x43434a);
@@ -1652,8 +1709,28 @@ pub(super) unsafe fn check(a: &mut App) {
             check_time(seconds + 900, &today)
         )
     );
+    assert_eq!(a.update_status().0, "Not checked yet");
+    a.checking = true;
+    assert_eq!(a.update_status().0, "Checking…");
+    a.checking = false;
+    a.checked_this_session = true;
+    a.last_check.as_mut().unwrap().failed = true;
+    assert_eq!(a.update_status().0, "Check failed");
+    a.last_check.as_mut().unwrap().failed = false;
+    assert_eq!(a.update_status().0, "Up to date");
+    assert!(matches!(a.control(InstallUpdate), Status));
     a.paint(dc, 480, 480);
-    a.panel_click(690, TOP + ROW + row_height(Updates) + 25, 740, 800);
+    a.release = Some(crate::update::sample_release(68));
+    assert_eq!(a.update_status().0, "v0.2.68 available");
+    assert!(matches!(a.control(InstallUpdate), Button("Update")));
+    a.paint(dc, 480, 480);
+    a.panel_click(400, TOP + ROW + 28, 480, 480);
+    assert!(!a.panel.open && !a.downloading);
+    assert!(a.notice.contains("draft"));
+    assert_eq!(read(a.input), "keep draft");
+    a.release = None;
+    a.open_panel(Application);
+    a.panel_click(690, TOP + 2 * ROW + row_height(Updates) + 25, 740, 800);
     let menu = a.panel.dropdown.as_ref().unwrap();
     assert_eq!(menu.key, UpdateFrequency);
     assert_eq!(menu.selected, 1);
