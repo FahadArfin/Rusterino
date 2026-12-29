@@ -71,7 +71,7 @@ Each number is the median of 180 simultaneous, once-per-second samples per app. 
 
 Save `Rusterino.exe` in a writable folder and open it. Check the [release notes](https://github.com/FahadArfin/Rusterino/releases/latest) for Windows publisher signature status. Click **+** or press **Ctrl+T** to add a channel. Choose Twitch or Kick, type a channel name and press **Enter**. For YouTube, [configure the API](#accounts) first, then paste a live watch URL.
 
-- **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions.
+- **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions. **Ctrl+Shift+T** reopens the last closed tab with its drafts. Press again to restore up to eight tabs from this session, newest first.
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text size. **Ctrl+0** resets zoom. Under **Settings → Appearance → Emote size**, **Auto** scales chat emotes with text between 40 and 72 px by default. Pick a fixed height from 20 to 80 px to size emotes independently.
 - **Settings → Appearance → Badge size** lets you choose a fixed badge size from 12 to 48 px. **Auto** follows the text size between 22 and 36 px.
 - Scroll up or press **Page Up** to pause while new messages keep arriving. Click **More messages below** or press **End** to glide back to live chat. Scroll up again to stop the glide. By default, each paused source keeps up to 350 previous messages and the latest 350 incoming messages.

@@ -479,6 +479,7 @@ struct App {
     channel: HWND,
     input: HWND,
     rooms: Vec<Room>,
+    closed: VecDeque<groups::ClosedTab>,
     active: usize,
     provider: usize,
     logins: [Login; 3],
@@ -602,7 +603,7 @@ impl App {
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.draft = read(self.input)
         }
-        self.rooms.remove(i);
+        self.remember_closed(i);
         let next =
             (self.active - usize::from(i < self.active)).min(self.rooms.len().saturating_sub(1));
         self.active = usize::MAX;
@@ -1920,6 +1921,7 @@ impl App {
             (true, 187 | 107) => self.zoom(self.size + 1),
             (true, 189 | 109) => self.zoom(self.size - 1),
             (true, 48 | 96) => self.zoom(16),
+            (true, 84) if shift => self.reopen_closed(),
             (true, 84 | 76) => self.start_join(),
             (true, 87) => self.close(self.active),
             (true, 9) if !self.rooms.is_empty() => {
@@ -2145,6 +2147,7 @@ pub unsafe fn run() {
         channel,
         input,
         rooms: vec![],
+        closed: VecDeque::new(),
         active: 0,
         provider: 0,
         logins: Default::default(),
@@ -2413,6 +2416,7 @@ pub unsafe fn run() {
                     completion::check_shortcuts(a.input);
                     pacing::check(&mut a, bounds.right, bounds.bottom);
                     settings::check(&mut a);
+                    groups::check_reopen(&mut a);
                     DestroyWindow(hw);
                 } else {
                     a.tick()

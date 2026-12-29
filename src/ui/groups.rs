@@ -273,7 +273,86 @@ impl Room {
     }
 }
 
+// Keep only the information needed to reconnect. Dropping a closed Room
+// releases its workers, message buffers and emote catalog.
+pub(super) struct ClosedTab {
+    index: usize,
+    sources: VecDeque<(Site, String, String)>,
+    combined: bool,
+}
+
 impl App {
+    pub(super) fn remember_closed(&mut self, index: usize) {
+        let mut room = self.rooms.remove(index);
+        let linked = std::mem::take(&mut room.linked);
+        let combined = room.combined || room.restore_mix;
+        let sources = std::iter::once(room)
+            .chain(linked)
+            .map(|r| (r.site, r.name, r.draft))
+            .collect();
+        if self.closed.len() >= 8 {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(ClosedTab {
+            index,
+            sources,
+            combined,
+        });
+    }
+
+    fn connect_source(&self, site: Site, name: String) -> Room {
+        let mut source = if self.testing {
+            Room::with_channels(site, name, sync_channel(1).0, sync_channel(1).1)
+        } else {
+            Room::new(site, name, self.logins[site as usize].clone())
+        };
+        source.limit = self.prefs.limit;
+        source
+    }
+
+    pub(super) unsafe fn reopen_closed(&mut self) {
+        let Some(tab) = self.closed.back() else {
+            self.say("No recently closed chats");
+            return;
+        };
+        if self.source_count() + tab.sources.len() > 8 {
+            self.say("Close a chat first • 8 channels maximum");
+            return;
+        }
+        let tab = self.closed.pop_back().unwrap();
+        let mut sources = tab.sources.into_iter().map(|(site, name, draft)| {
+            let mut r = self.connect_source(site, name);
+            r.draft = draft;
+            r
+        });
+        let mut room = sources.next().unwrap();
+        room.linked.extend(sources);
+        if tab.combined && !room.linked.is_empty() {
+            room.combined = signed_in(&self.logins);
+            room.restore_mix = !room.combined;
+        }
+        self.stash();
+        if room.linked.is_empty()
+            && let Some(i) = self
+                .rooms
+                .iter()
+                .position(|r| r.matches_handle(room.site, &room.name))
+        {
+            let site = room.site;
+            self.rooms[i].linked.push(room);
+            self.rooms[i].choose(site);
+            self.select(i);
+            return;
+        }
+        let index = tab.index.min(self.rooms.len());
+        self.rooms.insert(index, room);
+        self.select(index);
+    }
+
+    fn source_count(&self) -> usize {
+        self.rooms.iter().map(|r| 1 + r.linked.len()).sum()
+    }
+
     pub(super) unsafe fn stash(&mut self) {
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.draft = read(self.input)
@@ -313,12 +392,16 @@ impl App {
             }
             return;
         }
-        if self.rooms.iter().map(|r| 1 + r.linked.len()).sum::<usize>() >= 8 {
+        if self.source_count() >= 8 {
             self.say("Close a chat first • 8 channels maximum");
             return;
         }
-        let mut source = Room::new(site, name.clone(), self.logins[site as usize].clone());
-        source.limit = self.prefs.limit;
+        // A manual reopen must not create a duplicate on the next undo.
+        self.closed.retain_mut(|tab| {
+            tab.sources.retain(|(s, n, _)| *s != site || n != &name);
+            !tab.sources.is_empty()
+        });
+        let source = self.connect_source(site, name.clone());
         if let Some(i) = target.or_else(|| {
             self.rooms
                 .iter()
@@ -400,4 +483,35 @@ impl App {
             _ => self.close(i),
         }
     }
+}
+
+pub(super) unsafe fn check_reopen(a: &mut App) {
+    a.rooms.clear();
+    a.closed.clear();
+    a.select(0);
+    a.open_source(Site::Twitch, "first".into());
+    set(a.input, "draft one");
+    a.open_source(Site::Kick, "first".into());
+    set(a.input, "draft two");
+    a.open_source(Site::Twitch, "second".into());
+    set(a.input, "draft three");
+    a.secondary(45, 61, true);
+    assert_eq!(read(a.input), "draft three");
+    assert!(a.key_with_modifiers(87, true, false));
+    assert!(a.joining && a.rooms.is_empty());
+    assert!(a.key_with_modifiers(84, true, true));
+    assert!(!a.joining && read(a.input) == "draft three");
+    assert!(a.key_with_modifiers(84, true, true));
+    assert_eq!(a.rooms[0].name, "first");
+    assert_eq!(a.rooms[0].site, Site::Kick);
+    assert_eq!(read(a.input), "draft two");
+    assert_eq!(a.rooms[0].linked[0].draft, "draft one");
+    assert_eq!(a.rooms[1].draft, "draft three");
+    a.close(1);
+    a.open_source(Site::Twitch, "second".into());
+    assert!(a.closed.is_empty());
+    assert!(a.key_with_modifiers(84, true, true));
+    assert!(!a.joining && a.rooms.len() == 2);
+    assert!(a.key_with_modifiers(84, true, false));
+    assert!(a.joining);
 }
