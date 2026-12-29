@@ -4,17 +4,27 @@ use std::time::Duration;
 pub(super) const BANNER: i32 = 34;
 
 pub(super) unsafe fn shade(dc: HDC, top: i32, w: i32, hot: bool) {
+    tint(
+        dc,
+        top,
+        w,
+        BANNER,
+        if hot { 0x202128 } else { 0x080809 },
+        222,
+    );
+}
+
+pub(super) unsafe fn tint(dc: HDC, top: i32, w: i32, height: i32, color: u32, alpha: u8) {
     let src = CreateCompatibleDC(dc);
     let bitmap = CreateCompatibleBitmap(dc, 1, 1);
     let old = SelectObject(src, bitmap);
-    let color = if hot { 0x202128 } else { 0x080809 };
     rect(src, 0, 0, 1, 1, color);
     if AlphaBlend(
         dc,
         0,
         top,
         w,
-        BANNER,
+        height,
         src,
         0,
         0,
@@ -23,12 +33,13 @@ pub(super) unsafe fn shade(dc: HDC, top: i32, w: i32, hot: bool) {
         BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
-            SourceConstantAlpha: 222,
+            SourceConstantAlpha: alpha,
             AlphaFormat: 0,
         },
     ) == 0
+        && alpha == 222
     {
-        rect(dc, 0, top, w, BANNER, color);
+        rect(dc, 0, top, w, height, color);
     }
     SelectObject(src, old);
     DeleteObject(bitmap);
@@ -61,6 +72,7 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
 pub(super) struct Scroll {
     pub offset: f32,
     anchor: u64,
+    pub target: Option<u64>,
     hold: Option<(Instant, Duration)>,
     auto_return: bool,
     // The deadline stays fixed even when more messages arrive during the return.
@@ -154,6 +166,30 @@ impl Room {
             // A reader who scrolls into the newer batch gets a fresh buffer.
             self.live();
         }
+        self.pin(next);
+    }
+    pub(super) fn jump_to_parent(&mut self, seq: u64) -> bool {
+        let rows = self.visible();
+        let Some(reply) = rows.iter().find(|l| l.seq == seq) else {
+            return false;
+        };
+        let Some(parent) = &reply.parent else {
+            return false;
+        };
+        let Some(offset) = rows
+            .iter()
+            .rev()
+            .position(|l| l.origin == reply.origin && l.id == parent.id && l.seq < seq)
+        else {
+            return false;
+        };
+        let target = rows[rows.len() - 1 - offset].seq;
+        drop(rows);
+        self.pin(offset as f32);
+        self.scroll.target = Some(target);
+        true
+    }
+    fn pin(&mut self, next: f32) {
         if self.scroll.offset == 0. {
             // Move the existing history instead of copying messages and their emotes.
             self.held = std::mem::take(&mut self.lines);

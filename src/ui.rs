@@ -371,7 +371,10 @@ impl Room {
             return None;
         }
         crate::trend::winner(
-            self.held.iter().chain(&self.lines).filter(|l| !l.collapsed),
+            self.held
+                .iter()
+                .chain(&self.lines)
+                .filter(|l| !l.collapsed && !l.timed_out),
             &self.icons,
             self.site,
             now,
@@ -394,6 +397,24 @@ impl Room {
                     l.origin = Some(self.site);
                     self.arrivals += 1;
                     first_new.get_or_insert(l.seq);
+                    if let Some(parent) = &mut l.parent
+                        && let Some(original) = self
+                            .lines
+                            .iter()
+                            .rev()
+                            .chain(self.held.iter().rev())
+                            .find(|m| m.id == parent.id)
+                    {
+                        if l.reply_login.is_empty() {
+                            l.reply_login = if original.sender_login.is_empty() {
+                                &original.name
+                            } else {
+                                &original.sender_login
+                            }
+                            .clone();
+                        }
+                        parent.snippet = original.text.chars().take(140).collect();
+                    }
                     self.lines.push_back(l);
                     if self.lines.len() > self.limit {
                         self.lines.pop_front();
@@ -409,25 +430,30 @@ impl Room {
                 }
                 Event::Remove(id) => {
                     for buffer in [&mut self.lines, &mut self.held] {
-                        buffer.retain(|l| l.id != id)
+                        buffer.retain_mut(|l| {
+                            if l.parent.as_ref().is_some_and(|p| p.id == id) {
+                                l.parent = None;
+                            }
+                            l.id != id
+                        });
+                    }
+                }
+                Event::Timeout { login, user_id } => {
+                    for l in self.lines.iter_mut().chain(&mut self.held) {
+                        if l.from_sender(&login, &user_id) {
+                            l.timed_out = true;
+                        }
                     }
                 }
                 Event::Clear { login, user_id } => {
                     for buffer in [&mut self.lines, &mut self.held] {
-                        buffer.retain(|l| {
-                            if login.is_empty() && user_id.is_empty() {
-                                return false;
+                        buffer.retain_mut(|l| {
+                            if !login.is_empty() && l.reply_login.eq_ignore_ascii_case(&login) {
+                                l.parent = None;
                             }
-                            if !user_id.is_empty() && !l.author_id().is_empty() {
-                                return l.author_id() != user_id;
-                            }
-                            let sender = if l.sender_login.is_empty() {
-                                &l.name
-                            } else {
-                                &l.sender_login
-                            };
-                            login.is_empty() || !sender.eq_ignore_ascii_case(&login)
-                        })
+                            !(login.is_empty() && user_id.is_empty())
+                                && !l.from_sender(&login, &user_id)
+                        });
                     }
                 }
             }
@@ -502,6 +528,7 @@ struct App {
     tab_hover: tabs::Action,
     pointer: Option<(i32, i32)>,
     message_buttons: Vec<replies::Button>,
+    contexts: Vec<replies::Context>,
     body_font: HFONT,
     title_font: HFONT,
     testing: bool,
@@ -556,6 +583,7 @@ impl App {
             r.draft = read(self.input)
         }
         self.message_buttons.clear();
+        self.contexts.clear();
         self.active = i;
         self.notice.clear();
         if let Some(r) = self.rooms.get_mut(i) {
@@ -1046,6 +1074,7 @@ impl App {
         let mut badge_hint = None;
         self.selection.spans.clear();
         self.message_buttons.clear();
+        self.contexts.clear();
         if let Some(r) = self.rooms.get_mut(self.active) {
             if r.visible_len() == 0 {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
@@ -1065,7 +1094,10 @@ impl App {
             let banner = if r.scroll.paused() { scroll::BANNER } else { 0 };
             IntersectClipRect(dc, 0, chat_top, w, edge);
             let mut bottom = edge - 5;
-            if banner > 0 && r.visible_len().saturating_sub(r.scroll.offset as usize) <= 1 {
+            if banner > 0
+                && (r.scroll.target.is_some()
+                    || r.visible_len().saturating_sub(r.scroll.offset as usize) <= 1)
+            {
                 bottom -= banner;
             }
             let mut rows = Vec::new();
@@ -1093,8 +1125,9 @@ impl App {
                 let source = l.origin.unwrap_or(r.site);
                 let source_room = r.source(source).unwrap();
                 let icons = &source_room.icons;
-                let personal =
-                    self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
+                let personal = !l.timed_out
+                    && self.prefs.highlights
+                    && replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + self.prefs.spacing();
                 let mut spans = Vec::new();
                 let count = if self.prefs.badges {
@@ -1175,7 +1208,8 @@ impl App {
                 for word in l.text.split_whitespace().take(500) {
                     add(word, false)
                 }
-                let height = layout[row].0 + layout[row].1 + 6;
+                let height =
+                    layout[row].0 + layout[row].1 + 6 + if l.parent.is_some() { 23 } else { 0 };
                 if rows.len() < r.glide.pending {
                     added += height
                 }
@@ -1204,7 +1238,10 @@ impl App {
                     continue;
                 }
                 let selected = picked == Some(l.seq);
-                if selected {
+                if r.scroll.target == Some(l.seq) {
+                    rect(dc, 0, bottom, w, height, 0x243244);
+                    rect(dc, 4, bottom, 3, height, 0x8fc7ff);
+                } else if selected {
                     rect(
                         dc,
                         0,
@@ -1219,6 +1256,22 @@ impl App {
                 if personal {
                     rect(dc, 4, bottom, 3, height, 0x76b9ff);
                 }
+                let row_top = bottom;
+                let row_height = height;
+                let (bottom, height) = if l.parent.is_some() {
+                    let context = replies::Context {
+                        seq: l.seq,
+                        top: bottom,
+                        height: 23,
+                    };
+                    let hot = self.pointer.is_some_and(|(x, y)| context.hit(x, y));
+                    SelectObject(dc, self.body_font);
+                    context.draw(dc, w, l, r.source(l.origin.unwrap_or(r.site)).unwrap(), hot);
+                    self.contexts.push(context);
+                    (bottom + 23, height - 23)
+                } else {
+                    (bottom, height)
+                };
                 let mut bx = 14;
                 if r.combined {
                     glyph::platform(
@@ -1332,7 +1385,9 @@ impl App {
                             self.normal
                         },
                     );
-                    let c = if bold {
+                    let c = if l.timed_out {
+                        0xb1b3bc
+                    } else if bold {
                         replies::name_color(l)
                     } else if tagged {
                         let fallback = if personal { 0x9cd6ff } else { 0xa7bfff };
@@ -1345,6 +1400,9 @@ impl App {
                         WHITE
                     };
                     label(dc, x, y, width + 2, lineh, &word, c, false);
+                }
+                if l.timed_out {
+                    scroll::tint(dc, row_top, w, row_height, self.prefs.background(), 95);
                 }
                 if selected && self.selection.anchor.is_none() && !self.picker.open {
                     let radius = ((lineh + 5) / 2).min(14);
@@ -1625,6 +1683,17 @@ impl App {
             self.update();
             return;
         }
+        if let Some(context) = self.contexts.iter().find(|c| c.hit(x, y)) {
+            if self.rooms[self.active].jump_to_parent(context.seq) {
+                self.selection = Selection::default();
+                self.notice.clear();
+                self.hover_since = None;
+                self.update();
+            } else {
+                self.say("Original message unavailable in this chat history");
+            }
+            return;
+        }
         if let Some(b) = self.message_buttons.iter().find(|b| b.hit(x, y)) {
             match b.action {
                 replies::Action::Reply => self.start_reply(b.seq),
@@ -1779,6 +1848,7 @@ impl App {
             self.rooms[self.active].toggle_spam(action);
             self.selection = Selection::default();
             self.message_buttons.clear();
+            self.contexts.clear();
             self.update();
             return;
         }
@@ -2157,6 +2227,7 @@ pub unsafe fn run() {
         tab_hover: tabs::Action::None,
         pointer: None,
         message_buttons: vec![],
+        contexts: vec![],
         library: if testing {
             Default::default()
         } else {
@@ -2390,6 +2461,7 @@ pub unsafe fn run() {
                     completion::check_shortcuts(a.input);
                     pacing::check(&mut a, bounds.right, bounds.bottom);
                     settings::check(&mut a);
+                    replies::check_context(&mut a);
                     groups::check_reopen(&mut a);
                     DestroyWindow(hw);
                 } else {

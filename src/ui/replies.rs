@@ -405,3 +405,150 @@ mod tests {
         assert!(reply.outgoing("hi").parent.is_none());
     }
 }
+
+pub(super) struct Context {
+    pub seq: u64,
+    pub top: i32,
+    pub height: i32,
+}
+
+impl Context {
+    pub(super) fn hit(&self, x: i32, y: i32) -> bool {
+        x >= 12 && (self.top..self.top + self.height).contains(&y)
+    }
+
+    pub(super) unsafe fn draw(&self, dc: HDC, w: i32, line: &Line, source: &Room, hot: bool) {
+        let Some(parent) = &line.parent else { return };
+        let y = self.top;
+        let h = self.height;
+        let muted = if hot { WHITE } else { 0x999ba6 };
+        if hot {
+            rect(dc, 10, y, w - 20, h, 0x20222a);
+        }
+        glyph::reply(dc, 23, y + h / 2, 8, muted);
+        let handle = if line.reply_login.is_empty() {
+            "original message".into()
+        } else {
+            format!("@{}", line.reply_login)
+        };
+        let color = mention_color(source, &handle).unwrap_or(0xa7bfff);
+        let mut x = 38;
+        for (part, ink) in [
+            ("Replying to ", muted),
+            (handle.as_str(), color),
+            (if parent.snippet.is_empty() { "" } else { ": " }, muted),
+            (parent.snippet.as_str(), 0xc0c2cc),
+        ] {
+            if x >= w - 14 {
+                break;
+            }
+            let text = wide(part);
+            let mut size = SIZE::default();
+            GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut size);
+            label(dc, x, y, w - x - 14, h, part, ink, false);
+            x += size.cx;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn timeout_preserves_only_earlier_messages_and_reply_jump_uses_exact_id() {
+    let (tx, rx) = sync_channel(16);
+    let mut room = Room::with_channels(Site::Twitch, "test".into(), sync_channel(1).0, rx);
+    let send = |id: &str, user: &str| {
+        tx.send(Event::Chat(Line {
+            id: id.into(),
+            name: "Viewer".into(),
+            initial_user: Some(user.into()),
+            text: id.into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    };
+    send("first", "1");
+    send("second", "1");
+    send("other", "2");
+    room.tick(false);
+    room.scroll_by(1, Instant::now());
+    send("third", "1");
+    tx.send(Event::Timeout {
+        login: "viewer".into(),
+        user_id: "1".into(),
+    })
+    .unwrap();
+    send("later", "1");
+    tx.send(Event::Chat(Line {
+        name: "another".into(),
+        parent: Some(Box::new(crate::chat::Parent {
+            id: "first".into(),
+            snippet: String::new(),
+        })),
+        ..Default::default()
+    }))
+    .unwrap();
+    room.tick(false);
+    let lines = room.visible();
+    assert_eq!(
+        lines.iter().map(|l| l.timed_out).collect::<Vec<_>>(),
+        [true, true, false, true, false, false]
+    );
+    let (first, reply) = (lines[0].seq, lines[5].seq);
+    assert!(room.jump_to_parent(reply));
+    assert_eq!(room.scroll.target, Some(first));
+    assert_eq!(room.scroll.offset, 5.);
+    tx.send(Event::Remove("first".into())).unwrap();
+    room.tick(false);
+    assert!(!room.jump_to_parent(reply));
+    assert!(room.lines.back().unwrap().parent.is_none());
+    tx.send(Event::Clear {
+        login: "viewer".into(),
+        user_id: "1".into(),
+    })
+    .unwrap();
+    room.tick(false);
+    assert_eq!(room.visible_len(), 2);
+}
+
+pub(super) unsafe fn check_context(a: &mut App) {
+    let (tx, rx) = sync_channel(8);
+    let mut room = Room::with_channels(Site::Twitch, "demo".into(), sync_channel(1).0, rx);
+    let id = "885196de-cb67-427a-baa8-82f9b0fcd05f";
+    let line = |tags: &str, name: &str, text: &str| {
+        tx.send(Event::Chat(crate::chat::parse_line(tags, name, text)))
+            .unwrap();
+    };
+    line(
+        &format!("id={id};color=#ff5050"),
+        "Mira",
+        "Did you see that last play?",
+    );
+    line("color=#56d1ff", "Sky", "That was close!");
+    line(
+        &format!("reply-parent-msg-id={id};reply-parent-user-login=Mira;color=#ffcd62"),
+        "Luna",
+        "@Mira I caught the replay!",
+    );
+    line("user-id=11", "Echo", "Check out this clip");
+    tx.send(Event::Timeout {
+        login: "echo".into(),
+        user_id: "11".into(),
+    })
+    .unwrap();
+    tx.send(Event::Chat(Line::note("Echo has been timed out for 15s.")))
+        .unwrap();
+    room.tick(false);
+    let original = room.lines[0].seq;
+    a.rooms = vec![room];
+    a.select(0);
+    a.zoom(18);
+    let dc = GetDC(a.hw);
+    a.paint(dc, 640, 340);
+    let top = a.contexts[0].top;
+    a.click(80, top + 10);
+    assert_eq!(a.rooms[0].scroll.target, Some(original));
+    a.paint(dc, 640, 340);
+    assert!(a.selection.spans.iter().any(|s| s.point.0 == original));
+    assert!(a.rooms[0].scroll.paused());
+    ReleaseDC(a.hw, dc);
+}

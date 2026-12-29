@@ -84,8 +84,15 @@ pub struct Login {
     pub expires: u64,
     pub client: String,
 }
+pub struct Parent {
+    pub id: String,
+    pub snippet: String,
+}
+
 #[derive(Default)]
 pub struct Line {
+    pub parent: Option<Box<Parent>>,
+    pub timed_out: bool,
     pub origin: Option<Site>,
     pub reply_login: String,
     pub sender_login: String,
@@ -117,6 +124,18 @@ impl Line {
         }
     }
 
+    pub fn from_sender(&self, login: &str, user_id: &str) -> bool {
+        if !user_id.is_empty() && !self.author_id().is_empty() {
+            return self.author_id() == user_id;
+        }
+        let handle = if self.sender_login.is_empty() {
+            &self.name
+        } else {
+            &self.sender_login
+        };
+        !login.is_empty() && handle.eq_ignore_ascii_case(login)
+    }
+
     pub fn author_id(&self) -> &str {
         self.live
             .as_ref()
@@ -138,6 +157,7 @@ pub enum Event {
     Badges(crate::badges::Update),
     Remove(String),
     Clear { login: String, user_id: String },
+    Timeout { login: String, user_id: String },
 }
 #[derive(Debug)]
 pub struct Outgoing {
@@ -272,6 +292,12 @@ impl Session {
                     ws.send(Message::text(msg.twitch(&self.room)))
                         .map_err(|_| "Send failed • reconnecting")?;
                     let mut line = Line::outgoing_echo(&self.login.name, msg.text);
+                    if let Some(id) = msg.parent.filter(|id| valid_parent(id)) {
+                        line.parent = Some(Box::new(Parent {
+                            id,
+                            snippet: String::new(),
+                        }));
+                    }
                     line.badges = my_badges.as_str().into();
                     if !my_id.is_empty() {
                         line.initial_user = Some(my_id.as_str().into());
@@ -335,10 +361,7 @@ impl Session {
                     }
                     "CLEARMSG" => self.emit(Event::Remove(tag(tags, "target-msg-id").into()))?,
                     "CLEARCHAT" => {
-                        self.emit(Event::Clear {
-                            login: body.into(),
-                            user_id: tag(tags, "target-user-id").into(),
-                        })?;
+                        self.emit(moderation_event(tags, body))?;
                         if let Some(text) = moderation_notice(tags, body) {
                             self.emit(Event::Chat(Line::note(&text)))?;
                         }
@@ -505,6 +528,20 @@ fn tag<'a>(tags: &'a str, k: &str) -> &'a str {
         .map(|p| p.1)
         .unwrap_or("")
 }
+fn moderation_event(tags: &str, body: &str) -> Event {
+    let login = body.to_owned();
+    let user_id = tag(tags, "target-user-id").to_owned();
+    if !(login.is_empty() && user_id.is_empty())
+        && tag(tags, "ban-duration")
+            .parse::<u64>()
+            .is_ok_and(|t| t > 0)
+    {
+        Event::Timeout { login, user_id }
+    } else {
+        Event::Clear { login, user_id }
+    }
+}
+
 fn moderation_notice(tags: &str, login: &str) -> Option<String> {
     if login.is_empty() {
         return None;
@@ -546,7 +583,7 @@ fn twitch_moderation_notices() {
 fn color(c: &str) -> u32 {
     u32::from_str_radix(c.trim_start_matches('#'), 16).unwrap_or(0)
 }
-fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
+pub(crate) fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
     let mut name = tag(tags, "display-name").to_string();
     if name.is_empty() {
         name = prefix
@@ -590,6 +627,33 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
                 word,
                 format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/1.0"),
             );
+        }
+    }
+    let parent_id = tag(tags, "reply-parent-msg-id");
+    if valid_parent(parent_id) {
+        let mut chars = tag(tags, "reply-parent-msg-body").chars();
+        let snippet = std::iter::from_fn(|| match chars.next()? {
+            '\\' => Some(match chars.next()? {
+                's' | 'r' | 'n' => ' ',
+                ':' => ';',
+                other => other,
+            }),
+            ch => Some(ch),
+        })
+        .take(140)
+        .collect();
+        l.parent = Some(Box::new(Parent {
+            id: parent_id.into(),
+            snippet,
+        }));
+        // Twitch counts the leading mention in native emote offsets.
+        if let Some((first, rest)) = text.split_once(' ')
+            && first
+                .strip_prefix('@')
+                .is_some_and(|name| name.eq_ignore_ascii_case(&l.reply_login))
+            && !rest.trim().is_empty()
+        {
+            l.text = rest.trim_start().into();
         }
     }
     l
@@ -657,4 +721,28 @@ fn reply_payloads() {
     );
     assert_eq!(l.reply_login, "me");
     assert_eq!(l.sender_login, "other");
+}
+
+#[test]
+fn reply_parent_and_timeout_tags() {
+    let id = "885196de-cb67-427a-baa8-82f9b0fcd05f";
+    let tags = format!(
+        r"reply-parent-msg-id={id};reply-parent-user-login=target;reply-parent-msg-body=Hi\sthere\:\s\\ok;emotes=25:8-12"
+    );
+    let line = parse_line(&tags, ":sender!sender@host", "@Target Kappa");
+    assert_eq!(line.text, "Kappa");
+    assert!(line.icons.contains_key("Kappa"));
+    let parent = line.parent.unwrap();
+    assert_eq!(parent.id, id);
+    assert_eq!(parent.snippet, r"Hi there; \ok");
+    assert!(parse_line("", ":user!user", "@target hi").parent.is_none());
+    assert!(matches!(
+        moderation_event("ban-duration=15", "user"),
+        Event::Timeout { .. }
+    ));
+    assert!(matches!(
+        moderation_event("target-user-id=1", "user"),
+        Event::Clear { .. }
+    ));
+    assert!(matches!(moderation_event("", ""), Event::Clear { .. }));
 }
