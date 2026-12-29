@@ -64,6 +64,14 @@ impl Cache {
     pub(super) fn begin_frame(&mut self) {
         // Painting reissues the visible requests. A search or scroll never
         // leaves hundreds of obsolete thumbnails ahead of the new results.
+        // Keep a filtered frame only while the emote is in use.
+        for (url, last) in &self.last_seen {
+            if last.wrapping_add(1) == self.frame
+                && let Some(Some(b)) = self.map.get_mut(url)
+            {
+                b.clear_scaled();
+            }
+        }
         self.frame = self.frame.wrapping_add(1);
         self.pending.clear();
         self.chat_retry = None;

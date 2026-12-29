@@ -120,11 +120,25 @@ unsafe fn set(hwnd: HWND, t: &str) {
     SetWindowTextW(hwnd, wide(t).as_ptr());
 }
 unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
+    blend_pixels(dc, b.pixels(), (b.w, b.h), x, y, w, h);
+}
+unsafe fn blend_pixels(
+    dc: HDC,
+    pixels: &[u8],
+    (sw, sh): (i32, i32),
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) {
+    if sw <= 0 || sh <= 0 || pixels.len() != sw as usize * sh as usize * 4 {
+        return;
+    }
     let mut info = BITMAPINFO::default();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: b.w,
-        biHeight: -b.h,
+        biWidth: sw,
+        biHeight: -sh,
         biPlanes: 1,
         biBitCount: 32,
         ..Default::default()
@@ -134,7 +148,6 @@ unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
     if bmp.is_null() {
         return;
     }
-    let pixels = b.pixels();
     std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
     let source = CreateCompatibleDC(dc);
     let old = SelectObject(source, bmp);
@@ -147,8 +160,8 @@ unsafe fn icon(dc: HDC, b: &Bitmap, x: i32, y: i32, w: i32, h: i32) {
         source,
         0,
         0,
-        b.w,
-        b.h,
+        sw,
+        sh,
         BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
@@ -1265,7 +1278,7 @@ impl App {
                         rect(dc, x - gap / 2, y, width + gap, lineh, 0x2d4461);
                     }
                     if let Some(url) = url
-                        && let Some(Some(b)) = self.cache.map.get(&url)
+                        && let Some(Some(b)) = self.cache.map.get_mut(&url)
                     {
                         if b.deferred
                             && !b.animated()
@@ -1276,7 +1289,15 @@ impl App {
                         }
                         self.animating |= b.animated() && y + lineh >= 94;
                         let height = ((width * b.h + b.w / 2) / b.w.max(1)).clamp(1, emote_h);
-                        icon(dc, b, x, y + (lineh - height) / 2, width, height);
+                        blend_pixels(
+                            dc,
+                            b.chat_pixels(width, height),
+                            (width, height),
+                            x,
+                            y + (lineh - height) / 2,
+                            width,
+                            height,
+                        );
                         continue;
                     }
                     SelectObject(

@@ -224,7 +224,12 @@ fn provider_metadata() {
     ffz["animated"] = false.into();
     assert!(ffz_entry(&ffz, true).unwrap().url.ends_with("/739826/1"));
 }
+struct ScaledFrame {
+    index: usize,
+    image: image::RgbaImage,
+}
 pub struct Bitmap {
+    scaled: Option<ScaledFrame>,
     pub deferred: bool,
     pub w: i32,
     pub h: i32,
@@ -239,15 +244,25 @@ static EXTRA_BYTES: AtomicUsize = AtomicUsize::new(0);
 fn animation_fits(w: u32, h: u32) -> bool {
     w.max(h) <= 256 && w * h <= 32768
 }
-const EMOTE_FRAME_BUDGET: usize = 400_000;
+// Allow wide 2x animations more of the same shared pool.
+const EMOTE_FRAME_BUDGET: usize = 1_024_000;
 const SHARED_FRAME_BUDGET: usize = 4_000_000;
 
-// Full-size Kick emotes are often 112 or 128 px. Composite each frame at
-// source resolution before scaling, keeping only the preview-sized pixels.
+// Keep native 2x detail, including 3:1 wide 7TV artwork. Bound larger
+// inputs before storing them. Chat does its final resize at display size.
+fn bounded_image(img: image::DynamicImage) -> image::DynamicImage {
+    if img.width() > 192 || img.height() > 64 {
+        img.resize(192, 64, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    }
+}
 fn preview_frame(frame: image::Frame) -> image::DynamicImage {
     let img = image::DynamicImage::ImageRgba8(frame.into_buffer());
-    if img.width() > 96 || img.height() > 40 {
-        img.thumbnail(96, 40)
+    // 162x54 keeps 30 wide frames within the budget, with the first frame
+    // stored separately. Square emotes retain the full 64px source.
+    if img.width() > 162 || img.height() > 64 {
+        img.resize(162, 64, image::imageops::FilterType::CatmullRom)
     } else {
         img
     }
@@ -268,10 +283,53 @@ impl Bitmap {
     pub fn animated(&self) -> bool {
         self.frames.len() > 1
     }
-    pub fn pixels(&self) -> &[u8] {
+    fn frame_index(&self) -> usize {
         let period = self.frames.last().unwrap().0;
         let at = self.start.elapsed().as_millis() as u64 % period;
-        &self.frames[self.frames.partition_point(|f| f.0 <= at)].1
+        self.frames.partition_point(|f| f.0 <= at)
+    }
+    pub fn pixels(&self) -> &[u8] {
+        &self.frames[self.frame_index()].1
+    }
+    pub fn clear_scaled(&mut self) {
+        self.scaled = None;
+    }
+    // GDI stretches AlphaBlend sources without smooth interpolation. Filter
+    // premultiplied BGRA pixels once per visible frame and blend at 1:1.
+    pub fn chat_pixels(&mut self, w: i32, h: i32) -> &[u8] {
+        let index = self.frame_index();
+        if (w, h) == (self.w, self.h) {
+            self.scaled = None;
+            return &self.frames[index].1;
+        }
+        let dims = (w as u32, h as u32);
+        if !self
+            .scaled
+            .as_ref()
+            .is_some_and(|s| s.index == index && s.image.dimensions() == dims)
+        {
+            let src = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                self.w as u32,
+                self.h as u32,
+                self.frames[index].1.as_slice(),
+            )
+            .unwrap();
+            let mut image = image::imageops::resize(
+                &src,
+                dims.0,
+                dims.1,
+                image::imageops::FilterType::CatmullRom,
+            );
+            // Cubic interpolation can overshoot alpha near transparent edges.
+            for px in image.pixels_mut() {
+                let a = px[3];
+                for c in &mut px.0[..3] {
+                    *c = (*c).min(a);
+                }
+            }
+            self.scaled = Some(ScaledFrame { index, image });
+        }
+        self.scaled.as_ref().unwrap().image.as_raw()
     }
     fn new(img: image::DynamicImage) -> Self {
         let (w, h) = (img.width() as i32, img.height() as i32);
@@ -280,6 +338,7 @@ impl Bitmap {
             h,
             deferred: false,
             frames: vec![(100, pixels(img))],
+            scaled: None,
             start: std::time::Instant::now(),
             extra: 0,
         }
@@ -310,6 +369,7 @@ impl Bitmap {
         let mut out = Self::new(preview_frame(first));
         out.frames[0].0 = elapsed;
         let bytes = out.frames[0].1.len();
+        let budget = (bytes * 32).clamp(400_000, EMOTE_FRAME_BUDGET);
         // Sample across the entire loop instead of replaying only its opening.
         // Bound both the work done on untrusted files and the retained pixels.
         let max_frames = (6_000_000 / (original.0 * original.1).max(1)).min(360) as usize;
@@ -325,7 +385,7 @@ impl Bitmap {
                 out.frames.last_mut()?.0 = elapsed;
                 continue;
             }
-            if out.extra + bytes > EMOTE_FRAME_BUDGET {
+            if out.extra + bytes > budget {
                 out.thin(bytes);
                 stride *= 2;
                 if number % stride != 0 {
@@ -433,12 +493,7 @@ fn decode_image(data: &[u8], photo: bool) -> Option<Bitmap> {
     }
     r.limits(limits);
     let img = r.decode().ok()?;
-    let img = if img.width() > 96 || img.height() > 48 {
-        img.thumbnail(96, 48)
-    } else {
-        img
-    };
-    Some(Bitmap::new(img))
+    Some(Bitmap::new(bounded_image(img)))
 }
 fn pixels(img: image::DynamicImage) -> Vec<u8> {
     let mut pixels = img.into_rgba8().into_raw();
@@ -459,7 +514,24 @@ fn profile_photo_has_separate_pixel_budget() {
         .unwrap();
     let photo = decode_image(data.get_ref(), true).unwrap();
     assert_eq!((photo.w, photo.h), (108, 108));
-    assert_eq!(decode(data.get_ref()).unwrap().h, 48);
+    assert_eq!(decode(data.get_ref()).unwrap().h, 64);
+}
+
+#[test]
+fn chat_filters_transparent_edges_and_reuses_only_the_current_size() {
+    let mut raw = image::RgbaImage::new(2, 1);
+    raw.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+    raw.put_pixel(1, 0, image::Rgba([0, 0, 255, 0]));
+    let mut b = Bitmap::new(image::DynamicImage::ImageRgba8(raw));
+    let data = b.chat_pixels(7, 3);
+    assert_eq!(data.len(), 7 * 3 * 4);
+    assert!(data.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+    assert!(data.chunks_exact(4).all(|p| p[0] == 0 && p[2] <= p[3]));
+    let ptr = data.as_ptr();
+    assert_eq!(b.chat_pixels(7, 3).as_ptr(), ptr);
+    assert_eq!(b.chat_pixels(4, 2).len(), 32);
+    assert_eq!(b.chat_pixels(2, 1), [0, 0, 255, 255, 0, 0, 0, 0]);
+    assert!(b.scaled.is_none());
 }
 
 #[test]
@@ -490,9 +562,9 @@ fn large_gif_preserves_animation_and_respects_frame_budget() {
         }
     }
     let gif = decode(&data).unwrap();
-    assert_eq!((gif.w, gif.h), (40, 40));
+    assert_eq!((gif.w, gif.h), (64, 64));
     assert!(gif.animated());
-    assert_eq!(gif.extra, 40 * 40 * 4);
+    assert_eq!(gif.extra, 64 * 64 * 4);
     assert_eq!(&gif.frames[0].1[..4], &[0, 0, 255, 255]);
     assert_eq!(&gif.frames[1].1[..4], &[0, 0, 0, 255]);
     let frames = image::Frames::new(Box::new(
@@ -506,7 +578,7 @@ fn large_gif_preserves_animation_and_respects_frame_budget() {
 }
 
 #[test]
-fn animated_webp_wide_scales_each_frame_and_keeps_delays() {
+fn animated_webp_keeps_wide_source_detail_and_delays() {
     // Wrap two lossless frames in a small animated WebP container. No CDN
     // or external fixture is required for this regression test.
     fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
@@ -533,7 +605,7 @@ fn animated_webp_wide_scales_each_frame_and_keeps_delays() {
     let mut data = Vec::new();
     chunk(&mut data, b"RIFF", &body);
     let img = decode(&data).unwrap();
-    assert_eq!((img.w, img.h), (96, 32));
+    assert_eq!((img.w, img.h), (162, 54));
     assert_eq!(img.frames.len(), 2);
     assert_eq!((img.frames[0].0, img.frames[1].0), (40, 130));
     assert_eq!(&img.frames[0].1[..4], &[0, 0, 120, 255]);
