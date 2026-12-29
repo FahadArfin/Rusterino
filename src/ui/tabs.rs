@@ -11,6 +11,7 @@ pub(super) enum Action {
 
 const TOP: i32 = 44;
 const HEIGHT: i32 = 35;
+const SELECTED: u32 = 0x373941;
 const CY: i32 = TOP + HEIGHT / 2;
 const BUTTON: i32 = 36;
 const GAP: i32 = 9;
@@ -91,14 +92,24 @@ pub(super) fn hover(w: i32, rooms: &[Room], active: usize, x: i32, y: i32) -> Ac
 }
 
 unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool, hot: bool) {
-    let fill = if active {
-        0x373941
+    if active {
+        round(dc, x, TOP, width, HEIGHT, 9, SELECTED, SELECTED);
+        // Square off the lower corners, then flare into the shared baseline.
+        let bottom = TOP + HEIGHT;
+        rect(dc, x, bottom - 10, width, 10, SELECTED);
+        for (height, outset) in [(5, 1), (3, 2), (2, 3), (1, 5)] {
+            rect(
+                dc,
+                x - outset,
+                bottom - height,
+                width + 2 * outset,
+                height,
+                SELECTED,
+            );
+        }
     } else if hot {
-        0x27282e
-    } else {
-        0x19191d
-    };
-    round(dc, x, TOP, width, HEIGHT, 10, fill, fill);
+        round(dc, x, TOP, width, HEIGHT - 2, 9, 0x27282e, 0x27282e);
+    }
     glyph::platform(dc, x + 18, CY + 1, 9, r.site);
     label(
         dc,
@@ -107,7 +118,7 @@ unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool, hot: bool) {
         width - 45,
         HEIGHT,
         r.title(),
-        WHITE,
+        if active || hot { WHITE } else { 0xc6c8d1 },
         false,
     );
     if r.sources().any(|s| s.metrics.viewers.is_some()) {
@@ -167,10 +178,21 @@ pub(super) unsafe fn paint(
     hover: Action,
 ) {
     let old = SelectObject(dc, small);
+    if !rooms.is_empty() {
+        rect(dc, 0, TOP + HEIGHT, w, 4, SELECTED);
+    }
+    let mut previous_idle = false;
     strip(w, rooms, active, |action, x, width| {
         let cx = x + width / 2;
         match action {
-            Action::Select(i) => tab(dc, x, width, &rooms[i], i == active, hover == action),
+            Action::Select(i) => {
+                let idle = i != active && hover != action;
+                if previous_idle && idle {
+                    rect(dc, x - (GAP + 1) / 2, CY - 9, 1, 18, 0x45454a);
+                }
+                tab(dc, x, width, &rooms[i], i == active, hover == action);
+                previous_idle = idle;
+            }
             Action::Add | Action::More => {
                 if hover == action {
                     round(dc, cx - 15, CY - 15, 30, 30, 15, 0x2b2c32, 0x2b2c32);
@@ -207,6 +229,40 @@ pub(super) unsafe fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_selected_tab_joins_baseline() {
+        let rooms = ["xqc", "caseoh_"].map(|name| {
+            Room::with_channels(
+                Site::Twitch,
+                name.into(),
+                sync_channel(1).0,
+                sync_channel(1).1,
+            )
+        });
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let bitmap = CreateBitmap(400, 94, 1, 32, null());
+            let old = SelectObject(dc, bitmap);
+            let small = font(15, false);
+            for active in 0..2 {
+                rect(dc, 0, 0, 400, 94, BG);
+                paint(dc, 400, &rooms, active, small, Action::None);
+                strip(400, &rooms, active, |action, x, width| {
+                    if let Action::Select(i) = action {
+                        let center = x + width / 2;
+                        let expected = if i == active { SELECTED } else { BG };
+                        assert_eq!(GetPixel(dc, center, TOP + HEIGHT - 1), rgb(expected));
+                        assert_eq!(GetPixel(dc, center, TOP + HEIGHT), rgb(SELECTED));
+                    }
+                });
+            }
+            SelectObject(dc, old);
+            DeleteObject(small);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn reference_size() {
         let mut strip = Vec::new();
