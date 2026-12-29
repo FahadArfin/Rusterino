@@ -950,8 +950,8 @@ impl App {
             && GetCursorPos(&mut cursor) != 0
             && WindowFromPoint(cursor) == self.hw
             && ScreenToClient(self.hw, &mut cursor) != 0;
-        let pointer =
-            (hover && cursor.y >= 94 && !self.picker.open).then_some((cursor.x, cursor.y));
+        let pointer = (hover && cursor.y >= self.chat_top() && !self.picker.open)
+            .then_some((cursor.x, cursor.y));
         dirty |= self.pointer != pointer;
         self.pointer = pointer;
         let hover = if hover {
@@ -983,6 +983,9 @@ impl App {
         if dirty {
             self.update()
         }
+    }
+    fn chat_top(&self) -> i32 {
+        if self.joining { 94 } else { chrome::HEIGHT + 4 }
     }
     unsafe fn width(&self) -> i32 {
         let mut r = RECT::default();
@@ -1036,6 +1039,7 @@ impl App {
         } else {
             tabs::paint(dc, w, &self.rooms, self.active, self.small, self.tab_hover);
         }
+        let chat_top = self.chat_top();
         self.animating = false;
         let mut badge_hint = None;
         self.selection.spans.clear();
@@ -1057,7 +1061,7 @@ impl App {
             let saved = SaveDC(dc);
             let edge = h - COMPOSER_HEIGHT;
             let banner = if r.scroll.paused() { scroll::BANNER } else { 0 };
-            IntersectClipRect(dc, 0, 94, w, edge);
+            IntersectClipRect(dc, 0, chat_top, w, edge);
             let mut bottom = edge - 5;
             if banner > 0 && r.visible_len().saturating_sub(r.scroll.offset as usize) <= 1 {
                 bottom -= banner;
@@ -1179,7 +1183,7 @@ impl App {
                 }
                 bottom -= height;
                 rows.push((l, bottom, height, spans, personal, fallback, layout));
-                if bottom + cap < 94 {
+                if bottom + cap < chat_top {
                     break;
                 }
             }
@@ -1231,7 +1235,7 @@ impl App {
                 } else if fallback && l.subscriber {
                     glyph::star(dc, badge_x, bottom + 3 + lineh / 2, badge, 0xd09cff, true)
                 }
-                if self.prefs.badges && !fallback && bottom + lineh + 3 >= 94 {
+                if self.prefs.badges && !fallback && bottom + lineh + 3 >= chat_top {
                     let source = r.source(l.origin.unwrap_or(r.site)).unwrap();
                     let size = badge_size;
                     let by = bottom + 3 + (lineh - size) / 2;
@@ -1269,7 +1273,7 @@ impl App {
                 {
                     let (offset, lineh) = layout[row];
                     let y = bottom + 3 + offset;
-                    if y + lineh < 94 || y >= edge {
+                    if y + lineh < chat_top || y >= edge {
                         continue;
                     }
                     let point = Point(l.seq, index + usize::from(l.name.is_empty()));
@@ -1305,7 +1309,7 @@ impl App {
                         {
                             self.cache.chat_retry = Some(url.clone());
                         }
-                        self.animating |= b.animated() && y + lineh >= 94;
+                        self.animating |= b.animated() && y + lineh >= chat_top;
                         let height = ((width * b.h + b.w / 2) / b.w.max(1)).clamp(1, emote_h);
                         blend_pixels(
                             dc,
@@ -1343,7 +1347,7 @@ impl App {
                 if selected && self.selection.anchor.is_none() && !self.picker.open {
                     let radius = ((lineh + 5) / 2).min(14);
                     let cy = bottom + (lineh + 6) / 2;
-                    if cy - radius >= 94 && cy + radius <= edge - banner {
+                    if cy - radius >= chat_top && cy + radius <= edge - banner {
                         for (action, x) in [
                             (replies::Action::Reply, w - 56),
                             (replies::Action::Copy, w - 25),
@@ -1389,7 +1393,7 @@ impl App {
                         }
                     }
                 }
-                if bottom < 94 {
+                if bottom < chat_top {
                     break;
                 }
             }
@@ -1515,11 +1519,30 @@ impl App {
         DeleteObject(bmp);
         DeleteDC(dc);
     }
+    unsafe fn tab_click(&mut self, w: i32, x: i32) {
+        match tabs::hit(w, &self.rooms, self.active, x) {
+            tabs::Action::Select(i) => self.select(i),
+            tabs::Action::Add => self.start_join(),
+            tabs::Action::More => {
+                let items = self
+                    .rooms
+                    .iter()
+                    .map(|r| format!("{:?} • {}", r.site, r.name))
+                    .collect::<Vec<_>>();
+                let n = self.menu(&items, x, chrome::HEIGHT);
+                if n > 0 {
+                    self.select(n - 1)
+                }
+            }
+            tabs::Action::Status => self.toggle_status(),
+            _ => {}
+        }
+    }
     unsafe fn click(&mut self, x: i32, y: i32) {
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
         let (w, h) = (r.right, r.bottom);
-        if y < 32 {
+        if y < chrome::HEIGHT {
             match chrome::click(self.hw, x, y, self.release.is_some()) {
                 1 => {
                     if self.panel.open {
@@ -1534,6 +1557,9 @@ impl App {
                     }
                     self.begin_update()
                 }
+                _ if !self.panel.open && !self.joining && self.card.is_none() => {
+                    self.tab_click(w, x)
+                }
                 _ => {}
             }
             return;
@@ -1546,7 +1572,7 @@ impl App {
             self.profile_click(x, y, w, h);
             return;
         }
-        if y < 94 {
+        if y < self.chat_top() {
             if self.joining {
                 if x < 126 {
                     let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 82);
@@ -1559,24 +1585,6 @@ impl App {
                     self.cancel_join()
                 } else if x >= w - 123 {
                     self.join()
-                }
-            } else {
-                match tabs::hit(w, &self.rooms, self.active, x) {
-                    tabs::Action::Select(i) => self.select(i),
-                    tabs::Action::Add => self.start_join(),
-                    tabs::Action::More => {
-                        let items = self
-                            .rooms
-                            .iter()
-                            .map(|r| format!("{:?} • {}", r.site, r.name))
-                            .collect::<Vec<_>>();
-                        let n = self.menu(&items, w - 200, 86);
-                        if n > 0 {
-                            self.select(n - 1)
-                        }
-                    }
-                    tabs::Action::Status => self.toggle_status(),
-                    _ => {}
                 }
             }
             return;
@@ -1686,7 +1694,7 @@ impl App {
         self.update()
     }
     unsafe fn secondary(&mut self, x: i32, y: i32, middle: bool) {
-        if (32..94).contains(&y) && !self.joining {
+        if y < chrome::HEIGHT && !self.joining {
             let action = tabs::hit(self.width(), &self.rooms, self.active, x);
             if !middle && action == tabs::Action::Status {
                 self.pacing_menu(x, y);
@@ -1754,7 +1762,7 @@ impl App {
     unsafe fn context(&mut self, x: i32, y: i32) {
         let mut bounds = RECT::default();
         GetClientRect(self.hw, &mut bounds);
-        if !(94..bounds.bottom - COMPOSER_HEIGHT).contains(&y) {
+        if !(self.chat_top()..bounds.bottom - COMPOSER_HEIGHT).contains(&y) {
             return;
         }
         if self
@@ -2288,18 +2296,18 @@ pub unsafe fn run() {
                     demo.tick(false);
                     a.rooms.push(demo);
                     a.select(0);
-                    let signal_x = bounds.right - 28;
-                    a.click(signal_x, 61);
+                    let signal_x = chrome::tabs_end(bounds.right) - 18;
+                    a.click(signal_x, 20);
                     assert!(a.status_notice && !a.notice.is_empty());
                     a.rooms[0].metrics.chatters = 12;
-                    a.click(signal_x, 61);
+                    a.click(signal_x, 20);
                     assert!(a.notice.is_empty());
-                    a.click(signal_x, 61);
+                    a.click(signal_x, 20);
                     assert!(a.notice.contains("12 chatters"));
                     a.say("Other notice");
-                    a.click(signal_x, 61);
+                    a.click(signal_x, 20);
                     assert!(a.status_notice);
-                    a.click(signal_x, 61);
+                    a.click(signal_x, 20);
                     assert!(a.notice.is_empty());
                     a.zoom(27);
                     // Updater probes run without showing a second window. Hidden
@@ -2308,6 +2316,7 @@ pub unsafe fn run() {
                     assert!(!dc.is_null());
                     a.paint(dc, bounds.right, bounds.bottom);
                     ReleaseDC(hw, dc);
+                    chrome::check_tab_hits(hw, bounds.right);
                     profile::check(&mut a, bounds.right, bounds.bottom);
                     let at = |id, word| {
                         a.selection
@@ -2457,10 +2466,10 @@ pub unsafe fn run() {
                 let (x, y) = (msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
                 let mut client = RECT::default();
                 GetClientRect(hw, &mut client);
-                if y < 32 {
+                if y < chrome::HEIGHT {
                     continue;
                 }
-                if !a.picker.open && (94..client.bottom - COMPOSER_HEIGHT).contains(&y) {
+                if !a.picker.open && (a.chat_top()..client.bottom - COMPOSER_HEIGHT).contains(&y) {
                     a.copy_chat()
                 } else {
                     a.click(x, y)

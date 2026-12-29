@@ -4,7 +4,7 @@ use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 
-const HEIGHT: i32 = 32;
+pub(super) const HEIGHT: i32 = 40;
 const BUTTON: i32 = 44;
 const INK: u32 = 0xf6f5f5;
 const ORANGE: u32 = 0xff813b;
@@ -38,13 +38,13 @@ impl Caption {
     fn new(width: i32) -> Self {
         let controls = width - BUTTON * 3;
         let settings_width = 36;
-        let settings = controls - 16 - settings_width;
-        let update_width = if width < 520 { 80 } else { 94 };
+        let settings = controls - 12 - settings_width;
+        let update_width = if width < 620 { 30 } else { 82 };
         Self {
             controls,
             settings,
             settings_width,
-            update: settings - update_width - 8,
+            update: settings - update_width - 4,
             update_width,
         }
     }
@@ -68,6 +68,15 @@ impl Caption {
             return Some(Action::Update);
         }
         None
+    }
+}
+
+pub(super) fn tabs_end(width: i32) -> i32 {
+    let cap = Caption::new(width);
+    if UPDATE.get() {
+        cap.update
+    } else {
+        cap.settings
     }
 }
 
@@ -103,11 +112,10 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     let over = HOVER.get();
     let saved = SaveDC(dc);
     SetBkMode(dc, TRANSPARENT as i32);
-    rect(dc, 0, 0, w, HEIGHT, 0x0b0b0d);
-    rect(dc, 0, HEIGHT - 1, w, 1, 0x363638);
-    let logo_x = if w < 520 { 16 } else { 30 };
-    glyph::logo(dc, logo_x, 15, 10, ORANGE);
-    let title = font(17, true);
+    tabs::clear_hits();
+    rect(dc, 0, 0, w, HEIGHT, 0x08080a);
+    glyph::logo(dc, 21, HEIGHT / 2, 10, ORANGE);
+    rect(dc, cap.controls - 6, 10, 1, 20, 0x343439);
     let body = font(14, false);
     let symbols = CreateFontW(
         -14,
@@ -125,15 +133,13 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
         0,
         wide("Segoe MDL2 Assets").as_ptr(),
     );
-    SelectObject(dc, title);
-    label(dc, logo_x + 18, 0, 90, HEIGHT - 1, "Rusterino", INK, false);
     SelectObject(dc, body);
     if update {
         let hot = over == Some(Action::Update) && !downloading;
         round(
             dc,
             cap.update,
-            3,
+            7,
             cap.update_width,
             25,
             8,
@@ -143,17 +149,23 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
         label(
             dc,
             cap.update,
-            3,
+            7,
             cap.update_width,
             24,
-            if downloading { "Updating…" } else { "Update" },
+            if cap.update_width < 60 {
+                if downloading { "…" } else { "↑" }
+            } else if downloading {
+                "Updating…"
+            } else {
+                "Update"
+            },
             0xffbc95,
             true,
         );
     }
     let hot = over == Some(Action::Settings);
     if hot || panel_open {
-        round(dc, cap.settings + 2, 2, 32, 27, 7, 0x27272d, 0x27272d);
+        round(dc, cap.settings + 2, 6, 32, 27, 7, 0x27272d, 0x27272d);
     }
     SelectObject(dc, symbols);
     let gear = CreateFontW(
@@ -178,7 +190,7 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
         cap.settings,
         0,
         cap.settings_width,
-        31,
+        HEIGHT,
         "\u{e713}",
         if panel_open {
             ORANGE
@@ -224,7 +236,7 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
         label(dc, x, 0, BUTTON, HEIGHT - 1, symbol, INK, true);
     }
     RestoreDC(dc, saved);
-    for f in [symbols, body, title] {
+    for f in [symbols, body] {
         DeleteObject(f);
     }
 }
@@ -290,6 +302,22 @@ pub(super) unsafe fn custom_frame(hwnd: HWND) {
     );
 }
 
+unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> u32 {
+    let mut point = POINT { x, y };
+    ClientToScreen(hwnd, &mut point);
+    let packed = point.x as u16 as usize | ((point.y as u16 as usize) << 16);
+    SendMessageW(hwnd, WM_NCHITTEST, 0, packed as isize) as u32
+}
+
+pub(super) unsafe fn check_tab_hits(hwnd: HWND, width: i32) {
+    // One short channel is open in the offline self-test.
+    assert_eq!(hit(hwnd, 70, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, 170, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, 230, 20), HTCAPTION);
+    assert_eq!(hit(hwnd, tabs_end(width) - 18, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, width - 162, 20), HTCLIENT);
+}
+
 pub(super) unsafe fn check_frame(hwnd: HWND) {
     let mut original = RECT::default();
     GetWindowRect(hwnd, &mut original);
@@ -314,14 +342,9 @@ pub(super) unsafe fn check_frame(hwnd: HWND) {
         GetClientRect(hwnd, &mut client);
         assert_eq!(client.right, window.right - window.left);
         assert_eq!(client.bottom, window.bottom - window.top);
-        let hit = |x: i32, y: i32| {
-            let point =
-                (window.left + x) as u16 as usize | (((window.top + y) as u16 as usize) << 16);
-            SendMessageW(hwnd, WM_NCHITTEST, 0, point as isize) as u32
-        };
-        assert_eq!(hit(120, 16), HTCAPTION);
-        assert_eq!(hit(client.right - 20, 16), HTCLIENT);
-        assert_eq!(hit(1, 100), HTLEFT);
+        assert_eq!(hit(hwnd, 120, 16), HTCAPTION);
+        assert_eq!(hit(hwnd, client.right - 20, 16), HTCLIENT);
+        assert_eq!(hit(hwnd, 1, 100), HTLEFT);
     }
 }
 
@@ -374,6 +397,7 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
                 return Some(hit as isize);
             }
             let drag = p.y < HEIGHT
+                && !tabs::client_hit(p.x, p.y)
                 && Caption::new(r.right)
                     .action(p.x, p.y, UPDATE.get())
                     .is_none();

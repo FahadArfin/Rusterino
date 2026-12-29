@@ -9,16 +9,27 @@ pub(super) enum Action {
     None,
 }
 
-const TOP: i32 = 44;
-const HEIGHT: i32 = 35;
-const SELECTED: u32 = 0x373941;
+const TOP: i32 = 4;
+const HEIGHT: i32 = chrome::HEIGHT - TOP;
+const SELECTED: u32 = 0x22232a;
 const CY: i32 = TOP + HEIGHT / 2;
 const BUTTON: i32 = 36;
-const GAP: i32 = 9;
-const LEFT: i32 = 14;
-const RIGHT: i32 = 10;
+const GAP: i32 = 8;
+const LEFT: i32 = 42;
 const ACTIVE_MIN: i32 = 88;
 const OTHER_MIN: i32 = 88;
+
+// WM_NCHITTEST runs inside the window procedure, including during paint.
+// Snapshot only the clickable spans so empty caption space stays draggable.
+thread_local! {
+    static HITS: std::cell::Cell<[(i32, i32); 11]> = const { std::cell::Cell::new([(0, 0); 11]) };
+}
+pub(super) fn clear_hits() {
+    HITS.set([(0, 0); 11]);
+}
+pub(super) fn client_hit(x: i32, y: i32) -> bool {
+    (TOP..chrome::HEIGHT).contains(&y) && HITS.get().iter().any(|&(l, r)| (l..r).contains(&x))
+}
 
 // Hover details have no effect on the layout or click targets.
 fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, i32, i32)) {
@@ -28,8 +39,10 @@ fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, 
         return;
     }
     let active = active.min(names.len() - 1);
-    let status = w - RIGHT - BUTTON;
+    let status = chrome::tabs_end(w) - BUTTON;
     let mut budget = status - LEFT - BUTTON - 2 * GAP;
+    // Preserve a usable drag gap even when many channels are open.
+    budget -= (budget - ACTIVE_MIN - BUTTON - GAP).clamp(0, 36);
     let capacity = |space: i32| 1 + ((space - ACTIVE_MIN).max(0) / (OTHER_MIN + GAP)) as usize;
     let overflow = capacity(budget) < names.len();
     if overflow {
@@ -178,11 +191,12 @@ pub(super) unsafe fn paint(
     hover: Action,
 ) {
     let old = SelectObject(dc, small);
-    if !rooms.is_empty() {
-        rect(dc, 0, TOP + HEIGHT, w, 4, SELECTED);
-    }
+    let mut hits = [(0, 0); 11];
+    let mut count = 0;
     let mut previous_idle = false;
     strip(w, rooms, active, |action, x, width| {
+        hits[count] = (x, x + width);
+        count += 1;
         let cx = x + width / 2;
         match action {
             Action::Select(i) => {
@@ -223,6 +237,7 @@ pub(super) unsafe fn paint(
             Action::None => {}
         }
     });
+    HITS.set(hits);
     SelectObject(dc, old);
 }
 
@@ -230,7 +245,7 @@ pub(super) unsafe fn paint(
 mod tests {
     use super::*;
     #[test]
-    fn only_selected_tab_joins_baseline() {
+    fn only_selected_tab_reaches_chat_edge() {
         let rooms = ["xqc", "caseoh_"].map(|name| {
             Room::with_channels(
                 Site::Twitch,
@@ -241,21 +256,29 @@ mod tests {
         });
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
-            let bitmap = CreateBitmap(400, 94, 1, 32, null());
+            let bitmap = CreateBitmap(740, 94, 1, 32, null());
             let old = SelectObject(dc, bitmap);
             let small = font(15, false);
             for active in 0..2 {
-                rect(dc, 0, 0, 400, 94, BG);
-                paint(dc, 400, &rooms, active, small, Action::None);
-                strip(400, &rooms, active, |action, x, width| {
+                rect(dc, 0, 0, 740, 94, BG);
+                chrome::paint(dc, 740, false, false, false);
+                paint(dc, 740, &rooms, active, small, Action::None);
+                assert!(!client_hit(420, CY));
+                strip(740, &rooms, active, |action, x, width| {
                     if let Action::Select(i) = action {
                         let center = x + width / 2;
-                        let expected = if i == active { SELECTED } else { BG };
+                        assert!(client_hit(center, CY));
+                        let expected = if i == active { SELECTED } else { 0x08080a };
                         assert_eq!(GetPixel(dc, center, TOP + HEIGHT - 1), rgb(expected));
-                        assert_eq!(GetPixel(dc, center, TOP + HEIGHT), rgb(SELECTED));
+                        assert_eq!(GetPixel(dc, center, TOP + HEIGHT), rgb(BG));
                     }
                 });
             }
+            chrome::paint(dc, 480, false, true, false);
+            paint(dc, 480, &rooms, 1, small, Action::None);
+            assert!(client_hit(chrome::tabs_end(480) - 18, CY));
+            assert!(!client_hit(chrome::tabs_end(480) + 10, CY));
+            assert!(!client_hit(223, CY));
             SelectObject(dc, old);
             DeleteObject(small);
             DeleteObject(bitmap);
@@ -270,18 +293,18 @@ mod tests {
         assert_eq!(
             strip,
             [
-                (Action::Select(0), 14, 96),
-                (Action::Select(1), 119, 132),
-                (Action::Select(2), 260, 96),
-                (Action::Add, 365, 36),
-                (Action::Status, 676, 36),
+                (Action::Select(0), 42, 96),
+                (Action::Select(1), 146, 132),
+                (Action::Select(2), 286, 96),
+                (Action::Add, 390, 36),
+                (Action::Status, 506, 36),
             ]
         );
     }
 
     #[test]
     fn selected_room_and_controls_fit() {
-        for w in [450, 464, 480, 600, 722, 930, 1600, 3000] {
+        for w in [480, 600, 722, 930, 1600, 3000] {
             for count in 0..=8 {
                 for active in 0..count.max(1) {
                     let mut edge = 0;

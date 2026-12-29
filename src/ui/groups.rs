@@ -112,9 +112,9 @@ mod tests {
             fixture(Site::Kick, "first").0,
             fixture(Site::Twitch, "demo").0,
         ];
-        assert_eq!(tabs::hover(722, &rooms, 1, 45, 60), tabs::Action::Select(0));
+        assert_eq!(tabs::hover(722, &rooms, 1, 65, 20), tabs::Action::Select(0));
         assert_eq!(
-            tabs::hover(722, &rooms, 1, 151, 60),
+            tabs::hover(722, &rooms, 1, 190, 20),
             tabs::Action::Select(1)
         );
         assert_eq!(tabs::hover(722, &rooms, 1, 151, 79), tabs::Action::None);
@@ -495,7 +495,7 @@ pub(super) unsafe fn check_reopen(a: &mut App) {
     set(a.input, "draft two");
     a.open_source(Site::Twitch, "second".into());
     set(a.input, "draft three");
-    a.secondary(45, 61, true);
+    a.secondary(65, 20, true);
     assert_eq!(read(a.input), "draft three");
     assert!(a.key_with_modifiers(87, true, false));
     assert!(a.joining && a.rooms.is_empty());

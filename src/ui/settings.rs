@@ -866,9 +866,9 @@ impl App {
         let orange = 0xff995c;
         let muted = 0xa4a5b1;
         let right = w - 29;
-        rect(dc, 0, 32, w, h - 32, 0x101013);
-        rect(dc, 0, 32, side, h - 32, 0x17171b);
-        rect(dc, side, 32, 1, h - 32, 0x29292f);
+        rect(dc, 0, chrome::HEIGHT, w, h - chrome::HEIGHT, 0x101013);
+        rect(dc, 0, chrome::HEIGHT, side, h - chrome::HEIGHT, 0x17171b);
+        rect(dc, side, chrome::HEIGHT, 1, h - chrome::HEIGHT, 0x29292f);
         label(dc, 20, 44, side - 26, 42, "Settings", WHITE, false);
         round(dc, side + 14, 46, w - side - 30, 39, 10, FIELD, 0x414149);
         glyph::search(dc, side + 34, 65, 9, muted);
