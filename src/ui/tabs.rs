@@ -297,7 +297,7 @@ mod tests {
                 (Action::Select(1), 146, 132),
                 (Action::Select(2), 286, 96),
                 (Action::Add, 390, 36),
-                (Action::Status, 506, 36),
+                (Action::Status, 542, 36),
             ]
         );
     }

@@ -71,6 +71,7 @@ Each number is the median of 180 simultaneous, once-per-second samples per app. 
 
 Save `Rusterino.exe` in a writable folder and open it. Check the [release notes](https://github.com/FahadArfin/Rusterino/releases/latest) for Windows publisher signature status. Click **+** or press **Ctrl+T** to add a channel. Choose Twitch or Kick, type a channel name and press **Enter**. For YouTube, [configure the API](#accounts) first, then paste a live watch URL.
 
+- Hover over **•••** beside the window close button to reveal minimize and maximize. Drag the empty title bar to move the window.
 - **Ctrl+Tab** switches channels. **Ctrl+W** closes the active tab. You can also middle-click a tab to close it or right-click for tab actions. **Ctrl+Shift+T** reopens the last closed tab with its drafts. Press again to restore up to eight tabs from this session, newest first.
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text size. **Ctrl+0** resets zoom. Under **Settings → Appearance → Emote size**, **Auto** scales chat emotes with text between 40 and 72 px by default. Pick a fixed height from 20 to 80 px to size emotes independently.
 - **Settings → Appearance → Badge size** lets you choose a fixed badge size from 12 to 48 px. **Auto** follows the text size between 22 and 36 px.
@@ -172,7 +173,7 @@ The app counts the latest live message from each of the last 24 distinct account
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Clear drafts first, then click **Update** in the title bar to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Clear drafts first, then click the **green ↑** beside the settings gear to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 

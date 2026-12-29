@@ -5,7 +5,7 @@ use std::cell::Cell;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 
 pub(super) const HEIGHT: i32 = 40;
-const BUTTON: i32 = 44;
+const BUTTON: i32 = 32;
 const INK: u32 = 0xf6f5f5;
 const ORANGE: u32 = 0xff813b;
 
@@ -21,6 +21,7 @@ enum Action {
 // Rusterino has one top-level window on its UI thread. Keep hit-test state
 // separate from App so synchronous native messages never alias a paint borrow.
 thread_local! {
+    static EXPANDED: Cell<bool> = const { Cell::new(false) };
     static HOVER: Cell<Option<Action>> = const { Cell::new(None) };
     static UPDATE: Cell<bool> = const { Cell::new(false) };
     static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
@@ -39,7 +40,7 @@ impl Caption {
         let controls = width - BUTTON * 3;
         let settings_width = 36;
         let settings = controls - 12 - settings_width;
-        let update_width = if width < 620 { 30 } else { 82 };
+        let update_width = 30;
         Self {
             controls,
             settings,
@@ -116,9 +117,9 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     rect(dc, 0, 0, w, HEIGHT, 0x08080a);
     glyph::logo(dc, 21, HEIGHT / 2, 10, ORANGE);
     rect(dc, cap.controls - 6, 10, 1, 20, 0x343439);
-    let body = font(14, false);
+    let body = font(21, true);
     let symbols = CreateFontW(
-        -14,
+        -12,
         0,
         0,
         0,
@@ -136,30 +137,26 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     SelectObject(dc, body);
     if update {
         let hot = over == Some(Action::Update) && !downloading;
-        round(
-            dc,
-            cap.update,
-            7,
-            cap.update_width,
-            25,
-            8,
-            if hot { 0x532713 } else { 0x331b10 },
-            0x984a22,
-        );
+        if hot {
+            round(
+                dc,
+                cap.update,
+                5,
+                cap.update_width,
+                30,
+                7,
+                0x163123,
+                0x163123,
+            );
+        }
         label(
             dc,
             cap.update,
-            7,
+            0,
             cap.update_width,
-            24,
-            if cap.update_width < 60 {
-                if downloading { "…" } else { "↑" }
-            } else if downloading {
-                "Updating…"
-            } else {
-                "Update"
-            },
-            0xffbc95,
+            HEIGHT,
+            if downloading { "…" } else { "↑" },
+            if hot { 0x91ffb3 } else { 0x52df89 },
             true,
         );
     }
@@ -203,6 +200,29 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     );
     SelectObject(dc, symbols);
     DeleteObject(gear);
+    // Keep the close target and neighboring controls fixed while revealing
+    // the two window actions in the space occupied by the dots.
+    let expanded = matches!(
+        over,
+        Some(Action::Minimize | Action::Maximize | Action::Close)
+    );
+    EXPANDED.set(expanded);
+    if expanded {
+        rect(dc, cap.controls, 0, 3 * BUTTON, HEIGHT, 0x19191e);
+    } else {
+        for dx in [-7, 0, 7] {
+            round(
+                dc,
+                cap.controls + BUTTON + dx - 2,
+                HEIGHT / 2 - 2,
+                4,
+                4,
+                2,
+                0xd2d2da,
+                0xd2d2da,
+            );
+        }
+    }
     for (i, (action, symbol)) in [
         (Action::Minimize, "\u{e921}"),
         (
@@ -218,6 +238,9 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     .into_iter()
     .enumerate()
     {
+        if !expanded && action != Action::Close {
+            continue;
+        }
         let x = cap.controls + i as i32 * BUTTON;
         if over == Some(action) {
             rect(
@@ -245,6 +268,11 @@ pub(super) unsafe fn click(hwnd: HWND, x: i32, y: i32, update: bool) -> u8 {
     let cmd = match action_at(hwnd, x, y, update) {
         Some(Action::Settings) => return 1,
         Some(Action::Update) => return 2,
+        Some(action @ (Action::Minimize | Action::Maximize)) if !EXPANDED.get() => {
+            // A direct tap on the dots should reveal, never activate a hidden control.
+            hover(hwnd, Some(action));
+            return 0;
+        }
         Some(Action::Minimize) => SC_MINIMIZE,
         Some(Action::Maximize) if IsZoomed(hwnd) != 0 => SC_RESTORE,
         Some(Action::Maximize) => SC_MAXIMIZE,
@@ -315,7 +343,9 @@ pub(super) unsafe fn check_tab_hits(hwnd: HWND, width: i32) {
     assert_eq!(hit(hwnd, 170, 20), HTCLIENT);
     assert_eq!(hit(hwnd, 230, 20), HTCAPTION);
     assert_eq!(hit(hwnd, tabs_end(width) - 18, 20), HTCLIENT);
-    assert_eq!(hit(hwnd, width - 162, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, width - 126, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, width - 48, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, width - 16, 20), HTCLIENT);
 }
 
 pub(super) unsafe fn check_frame(hwnd: HWND) {
@@ -417,6 +447,40 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
 mod tests {
     use super::*;
     #[test]
+    fn reveal_controls_without_moving_settings_or_close() {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let bitmap = CreateBitmap(480, HEIGHT, 1, 32, null());
+            let old = SelectObject(dc, bitmap);
+            let c = Caption::new(480);
+            for over in [
+                None,
+                Some(Action::Minimize),
+                Some(Action::Maximize),
+                Some(Action::Close),
+                Some(Action::Settings),
+                None,
+            ] {
+                HOVER.set(over);
+                paint(dc, 480, false, true, false);
+                let open = over.is_some() && over != Some(Action::Settings);
+                assert_eq!(EXPANDED.get(), open);
+                assert_eq!(
+                    GetPixel(dc, c.controls + BUTTON, HEIGHT / 2) == rgb(0xd2d2da),
+                    !open
+                );
+                assert_eq!(c.action(464, 20, true), Some(Action::Close));
+                assert_eq!(c.action(354, 20, true), Some(Action::Settings));
+                assert_eq!(c.action(317, 20, true), Some(Action::Update));
+                assert_eq!(c.action(317, 20, false), None);
+            }
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
     fn chrome_controls_and_edges() {
         for w in [480, 722, 1440] {
             {
@@ -426,8 +490,8 @@ mod tests {
                 assert_eq!(c.action(c.update + 15, 16, false), None);
                 assert_eq!(c.action(c.update + 15, 16, true), Some(Action::Update));
                 assert_eq!(c.action(c.settings + 12, 16, true), Some(Action::Settings));
-                assert_eq!(c.action(w - 110, 16, false), Some(Action::Minimize));
-                assert_eq!(c.action(w - 66, 16, false), Some(Action::Maximize));
+                assert_eq!(c.action(w - 80, 16, false), Some(Action::Minimize));
+                assert_eq!(c.action(w - 48, 16, false), Some(Action::Maximize));
                 assert_eq!(c.action(w - 22, 16, false), Some(Action::Close));
                 assert_eq!(c.action(w - 22, HEIGHT, false), None);
             }

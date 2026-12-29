@@ -1184,7 +1184,7 @@ impl App {
 }
 pub(super) unsafe fn check(a: &mut App) {
     set(a.input, "keep draft");
-    a.click(a.width() - 166, 15);
+    a.click(a.width() - 126, 15);
     assert!(a.panel.open);
     let previous = a.size;
     let dc = GetDC(a.hw);
