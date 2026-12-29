@@ -2,6 +2,7 @@
 mod cache;
 mod chrome;
 mod completion;
+mod emoji;
 mod glyph;
 mod grid;
 mod groups;
@@ -520,6 +521,7 @@ struct App {
     provider: usize,
     logins: [Login; 3],
     cache: Cache,
+    emoji: emoji::Cache,
     size: i32,
     normal: HFONT,
     bold: HFONT,
@@ -1188,29 +1190,43 @@ impl App {
                 if !name.is_empty() {
                     name.push(':')
                 }
-                let mut add = |word: &str, bold: bool| {
+                let emoji_size = (self.size * 4 / 3).clamp(16, 48);
+                let mut add = |word: &str, bold: bool, index: usize, emoji: bool, gap: bool| {
+                    if gap {
+                        x += self.size / 3;
+                    }
                     let tagged = !bold && replies::mention(word).is_some();
-                    let url = if bold || tagged || l.name.is_empty() || !self.prefs.emotes {
+                    let url = if emoji || bold || tagged || l.name.is_empty() || !self.prefs.emotes
+                    {
                         None
                     } else {
                         l.icons.get(word).or_else(|| icons.get(word))
                     };
                     let img = url.and_then(|u| self.cache.get(u));
-                    let mut extent = SIZE::default();
-                    let chars = wide(word);
-                    SelectObject(
-                        dc,
-                        if bold || tagged {
-                            self.bold
-                        } else {
-                            self.normal
-                        },
-                    );
-                    GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut extent);
-                    let width = img
-                        .map(|b| ((emote_h * b.w + b.h / 2) / b.h.max(1)).max(1))
-                        .unwrap_or(extent.cx)
-                        .min(w - 28);
+                    let width = if emoji {
+                        emoji_size
+                    } else if let Some(b) = img.as_ref() {
+                        ((emote_h * b.w + b.h / 2) / b.h.max(1)).max(1)
+                    } else {
+                        let mut extent = SIZE::default();
+                        let chars = wide(word);
+                        SelectObject(
+                            dc,
+                            if bold || tagged {
+                                self.bold
+                            } else {
+                                self.normal
+                            },
+                        );
+                        GetTextExtentPoint32W(
+                            dc,
+                            chars.as_ptr(),
+                            chars.len() as i32 - 1,
+                            &mut extent,
+                        );
+                        extent.cx
+                    }
+                    .min(w - 28);
                     let right_margin =
                         if row == 0 && picked == Some(l.seq) && self.selection.anchor.is_none() {
                             76
@@ -1223,10 +1239,15 @@ impl App {
                         layout.push((top + h, lineh));
                         row += 1
                     }
+                    if emoji {
+                        layout[row].1 = layout[row].1.max(emoji_size);
+                    }
                     if img.is_some() {
                         layout[row].1 = layout[row].1.max(emote_h + 1);
                     }
                     spans.push((
+                        index,
+                        emoji,
                         x,
                         row,
                         width,
@@ -1235,13 +1256,21 @@ impl App {
                         tagged,
                         if img.is_some() { url.cloned() } else { None },
                     ));
-                    x += width + self.size / 3;
+                    x += width;
                 };
                 if !name.is_empty() {
-                    add(&name, true)
+                    add(&name, true, 0, false, false)
                 }
-                for word in l.text.split_whitespace().take(500) {
-                    add(word, false)
+                for (index, word) in l.text.split_whitespace().take(500).enumerate() {
+                    let mut gap = !name.is_empty() || index > 0;
+                    if word.is_ascii() || l.icons.contains_key(word) || icons.contains_key(word) {
+                        add(word, false, index + 1, false, gap);
+                    } else {
+                        emoji::runs(word, |part, emoji| {
+                            add(part, false, index + 1, emoji, gap);
+                            gap = false;
+                        });
+                    }
                 }
                 let context =
                     l.parent.is_some() && !self.thread.as_ref().is_some_and(|t| t.direct(l));
@@ -1381,15 +1410,13 @@ impl App {
                         bx += size + 3;
                     }
                 }
-                for (index, (x, row, width, word, bold, tagged, url)) in
-                    spans.into_iter().enumerate()
-                {
+                for (index, emoji, x, row, width, word, bold, tagged, url) in spans {
                     let (offset, lineh) = layout[row];
                     let y = bottom + 3 + offset;
                     if y + lineh < chat_top || y >= edge {
                         continue;
                     }
-                    let point = Point(l.seq, index + usize::from(l.name.is_empty()));
+                    let point = Point(l.seq, index);
                     self.selection.spans.push(Span {
                         point,
                         left: x,
@@ -1411,6 +1438,13 @@ impl App {
                     {
                         let gap = self.size / 3;
                         rect(dc, x - gap / 2, y, width + gap, lineh, 0x2d4461);
+                    }
+                    if emoji
+                        && self
+                            .emoji
+                            .draw(dc, &word, x, y + (lineh - width) / 2, width)
+                    {
+                        continue;
                     }
                     if let Some(url) = url
                         && let Some(Some(b)) = self.cache.map.get_mut(&url)
@@ -2306,6 +2340,7 @@ pub unsafe fn run() {
         provider: 0,
         logins: Default::default(),
         cache: Cache::new(hw, testing),
+        emoji: Default::default(),
         size: 16,
         normal: font(16, false),
         bold: font(16, true),

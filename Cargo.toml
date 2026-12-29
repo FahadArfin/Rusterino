@@ -16,6 +16,9 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
 serde = { version = "1.0.230", features = ["derive"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging", "Win32_System_Com"] }
+unicode-segmentation = "1.14.0"
+emojis = "0.9.1"
 
 [profile.release]
 opt-level = "s"
