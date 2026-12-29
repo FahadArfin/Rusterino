@@ -164,6 +164,7 @@ impl Room {
         }
         let mut next = Room::new(self.site, self.name.clone(), login);
         next.limit = self.limit;
+        next.reduced = std::mem::take(&mut self.reduced);
         next.draft = std::mem::take(&mut self.draft);
         next.reply = self.reply.take();
         next.linked = std::mem::take(&mut self.linked);
@@ -179,16 +180,16 @@ impl Room {
     pub(super) fn visible_len(&self) -> usize {
         if self.combined {
             self.sources()
-                .map(|s| s.lines.len())
+                .map(|s| s.shown(&s.lines))
                 .sum::<usize>()
                 .min(self.limit)
                 + self
                     .sources()
-                    .map(|s| s.held.len())
+                    .map(|s| s.shown(&s.held))
                     .sum::<usize>()
                     .min(self.limit)
         } else {
-            self.lines.len() + self.held.len()
+            self.shown(&self.lines) + self.shown(&self.held)
         }
     }
     pub(super) fn timeline<'a>(
@@ -201,10 +202,18 @@ impl Room {
         let mut rows = Vec::new();
         for frozen in [true, false] {
             let start = rows.len();
-            rows.extend(if frozen { held } else { lines });
+            rows.extend(
+                (if frozen { held } else { lines })
+                    .iter()
+                    .filter(|l| !l.collapsed),
+            );
             if combined {
                 for s in linked {
-                    rows.extend(if frozen { &s.held } else { &s.lines });
+                    rows.extend(
+                        (if frozen { &s.held } else { &s.lines })
+                            .iter()
+                            .filter(|l| !l.collapsed),
+                    );
                 }
                 rows[start..].sort_unstable_by_key(|l: &&Line| l.seq);
                 let excess = (rows.len() - start).saturating_sub(limit);

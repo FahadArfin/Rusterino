@@ -836,6 +836,9 @@ impl Room {
             buf.drain(..buf.len().saturating_sub(limit));
             buf.shrink_to_fit();
         }
+        if !self.reduced.is_empty() {
+            self.refresh_spam();
+        }
         for source in &mut self.linked {
             source.set_limit(limit);
         }

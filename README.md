@@ -165,6 +165,7 @@ The app counts the latest live message from each of the last 24 distinct account
 
 - Click a message to select its text without the username. Double-click to copy immediately.
 - Drag to select whole words across lines or messages, then press Ctrl+C. Emotes copy as their text codes. Press Esc to clear the highlight.
+- Right-click a message and choose **Reduce spam from @name** to hide repeated copies from that account in this channel. A 30-second gap ends a live burst. **Show repeats** restores copies still in the buffer. The choice lasts until you close the channel or exit.
 - Right-click for **Copy message**, **Copy with username**, or **Insert into draft**. Ctrl+V pastes into the composer when chat has focus.
 - After selecting a message or while typing in the composer, press ↑ for older selections and ↓ for newer ones. Moving past the newest restores your draft. If you edit a recalled message, that edit becomes your new draft the next time you browse. Nothing is sent automatically.
 - The app remembers 50 distinct selections across tabs in memory until you exit. Line breaks become spaces for recall. Selections beyond the 900-unit Windows edit limit can still be copied. Sending has a separate 450-byte limit.

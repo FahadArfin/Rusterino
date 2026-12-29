@@ -97,6 +97,7 @@ pub struct Line {
     pub subscriber: bool,
     pub badges: Box<str>,
     pub local_echo: bool,
+    pub collapsed: bool,
     // Only newly received viewer messages participate in live suggestions.
     pub live: Option<(Instant, String)>,
     pub seq: u64,

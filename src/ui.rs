@@ -12,6 +12,7 @@ mod profile;
 mod replies;
 mod scroll;
 mod settings;
+mod spam;
 mod tabs;
 use crate::{
     auth,
@@ -291,6 +292,7 @@ struct Room {
     metrics: crate::metrics::Metrics,
     dismissed: Option<String>,
     arrivals: usize,
+    reduced: Vec<spam::Sender>,
     linked: Vec<Room>,
     combined: bool,
     restore_mix: bool,
@@ -341,6 +343,7 @@ impl Room {
             limit: settings::DEFAULT_LIMIT,
             glide: Glide::default(),
             arrivals: 0,
+            reduced: Vec::new(),
             linked: vec![],
             combined: false,
             restore_mix: false,
@@ -368,7 +371,7 @@ impl Room {
             return None;
         }
         crate::trend::winner(
-            self.held.iter().chain(&self.lines),
+            self.held.iter().chain(&self.lines).filter(|l| !l.collapsed),
             &self.icons,
             self.site,
             now,
@@ -376,6 +379,7 @@ impl Room {
     }
     fn tick(&mut self, active: bool) -> bool {
         self.arrivals = 0;
+        let mut first_new = None;
         let mut dirty = false;
         for e in self.events.try_iter().take(150) {
             dirty = true;
@@ -389,9 +393,7 @@ impl Room {
                     l.seq = NEXT.fetch_add(1, Ordering::Relaxed);
                     l.origin = Some(self.site);
                     self.arrivals += 1;
-                    if active && self.scroll.offset == 0. {
-                        self.glide.pending += 1
-                    }
+                    first_new.get_or_insert(l.seq);
                     self.lines.push_back(l);
                     if self.lines.len() > self.limit {
                         self.lines.pop_front();
@@ -431,6 +433,21 @@ impl Room {
             }
         }
 
+        if dirty && !self.reduced.is_empty() {
+            self.refresh_spam();
+            if let Some(first) = first_new {
+                self.arrivals = self
+                    .lines
+                    .iter()
+                    .rev()
+                    .take_while(|l| l.seq >= first)
+                    .filter(|l| !l.collapsed)
+                    .count();
+            }
+        }
+        if active && self.scroll.offset == 0. {
+            self.glide.pending += self.arrivals;
+        }
         dirty
     }
 }
@@ -1058,7 +1075,7 @@ impl App {
                 .combined
                 .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true, r.limit));
             let single = (!r.combined)
-                .then(|| r.held.iter().chain(&r.lines))
+                .then(|| r.held.iter().chain(&r.lines).filter(|l| !l.collapsed))
                 .into_iter()
                 .flatten();
             for l in single
@@ -1763,7 +1780,21 @@ impl App {
         if self.selection.range.is_some_and(|a| a.contains(p)) && !self.selection.text.is_empty() {
             items.push("Copy selection".into())
         }
-        match self.menu(&items, x, y) {
+        let spam = r.spam_action(p.0);
+        if let Some(action) = &spam {
+            items.push(action.label());
+        }
+        let choice = self.menu(&items, x, y);
+        if choice == items.len()
+            && let Some(action) = spam
+        {
+            self.rooms[self.active].toggle_spam(action);
+            self.selection = Selection::default();
+            self.message_buttons.clear();
+            self.update();
+            return;
+        }
+        match choice {
             1 => {
                 self.selection.text = body;
                 self.selection.range = Some(Range::message(p.0))

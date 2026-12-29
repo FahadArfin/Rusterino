@@ -66,7 +66,7 @@ impl Room {
         let mut counts = HashMap::<&str, u8>::new();
         let mut repeat = false;
         for s in self.sources().take(if self.combined { 3 } else { 1 }) {
-            for line in s.lines.iter().rev() {
+            for line in s.lines.iter().rev().filter(|l| !l.collapsed) {
                 let Some((at, _)) = line.live.as_ref() else {
                     continue;
                 };
@@ -103,6 +103,7 @@ impl Room {
                 .lines
                 .iter()
                 .rev()
+                .filter(|l| !l.collapsed)
                 .take(s.arrivals)
                 .any(|l| l.live.is_some());
         }
@@ -126,9 +127,19 @@ impl Room {
         true
     }
     fn pin_previous(&mut self) {
-        let incoming = self
-            .lines
-            .split_off(self.lines.len().saturating_sub(self.arrivals));
+        let split = if self.reduced.is_empty() {
+            self.lines.len().saturating_sub(self.arrivals)
+        } else {
+            self.lines
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, l)| !l.collapsed)
+                .take(self.arrivals)
+                .last()
+                .map_or(self.lines.len(), |(i, _)| i)
+        };
+        let incoming = self.lines.split_off(split);
         self.held = std::mem::replace(&mut self.lines, incoming);
     }
 }

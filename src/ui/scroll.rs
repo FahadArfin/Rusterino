@@ -142,9 +142,9 @@ impl Room {
             return;
         }
         let incoming = if self.combined {
-            self.sources().map(|s| s.lines.len()).sum::<usize>()
+            self.sources().map(|s| s.shown(&s.lines)).sum::<usize>()
         } else {
-            self.lines.len()
+            self.shown(&self.lines)
         };
         if self.scroll.offset > 0.
             && next < self.limit as f32
@@ -183,6 +183,9 @@ impl Room {
         self.held.drain(..self.held.len().saturating_sub(keep));
         self.held.append(&mut self.lines);
         self.lines = std::mem::take(&mut self.held);
+        if !self.reduced.is_empty() {
+            self.refresh_spam();
+        }
     }
     pub(super) fn live(&mut self) {
         self.scroll = Scroll::default();
@@ -199,29 +202,34 @@ impl Room {
         if self.scroll.hold.is_some() {
             self.scroll.offset = if self.combined {
                 self.sources()
-                    .map(|s| s.lines.len())
+                    .map(|s| s.shown(&s.lines))
                     .sum::<usize>()
                     .min(self.limit)
             } else {
-                self.lines.len()
+                self.shown(&self.lines)
             } as f32;
         } else if self.scroll.paused() {
             // Moderation can remove rows on either side of the reading position.
-            let newer = |rows: &VecDeque<Line>| {
-                rows.len() - rows.partition_point(|l| l.seq <= self.scroll.anchor)
+            let newer = |source: &Room, rows: &VecDeque<Line>| {
+                let start = rows.partition_point(|l| l.seq <= self.scroll.anchor);
+                if source.reduced.is_empty() {
+                    rows.len() - start
+                } else {
+                    rows.range(start..).filter(|l| !l.collapsed).count()
+                }
             };
             let count = if self.combined {
                 self.sources()
-                    .map(|s| newer(&s.held))
+                    .map(|s| newer(s, &s.held))
                     .sum::<usize>()
                     .min(self.limit)
                     + self
                         .sources()
-                        .map(|s| newer(&s.lines))
+                        .map(|s| newer(s, &s.lines))
                         .sum::<usize>()
                         .min(self.limit)
             } else {
-                newer(&self.held) + newer(&self.lines)
+                newer(self, &self.held) + newer(self, &self.lines)
             };
             self.scroll.offset = count as f32;
         } else {
