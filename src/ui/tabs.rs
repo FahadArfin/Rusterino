@@ -99,9 +99,6 @@ unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool, hot: bool) {
         0x19191d
     };
     round(dc, x, TOP, width, HEIGHT, 10, fill, fill);
-    if active {
-        round(dc, x + 12, TOP, width - 24, 3, 1, 0x44cef2, 0x44cef2);
-    }
     glyph::platform(dc, x + 18, CY + 1, 9, r.site);
     label(
         dc,
