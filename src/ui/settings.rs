@@ -229,6 +229,160 @@ fn results(page: Page, q: &str) -> Vec<usize> {
         })
         .collect()
 }
+impl Item {
+    fn count(self) -> usize {
+        match self {
+            Theme => THEMES.len(),
+            Font => FONTS.len(),
+            Zoom => 27,
+            Spacing => DENSITY.len(),
+            Pause => pacing::MODES.len(),
+            HistorySize => LIMITS.len(),
+            Wheel => 10,
+            _ => 0,
+        }
+    }
+    fn option(self, i: usize) -> String {
+        match self {
+            Theme => THEMES[i].into(),
+            Font => FONTS[i].into(),
+            Zoom => format!("{} px", 10 + i),
+            Spacing => DENSITY[i].into(),
+            Pause => format!("{:?}", pacing::MODES[i]),
+            HistorySize => LIMITS[i].to_string(),
+            Wheel => (i + 1).to_string(),
+            _ => unreachable!(),
+        }
+    }
+}
+const OPTION_HEIGHT: i32 = 28;
+const SELECT_WIDTH: i32 = 136;
+
+struct Dropdown {
+    key: Item,
+    selected: usize,
+    cursor: usize,
+    first: usize,
+    visible: usize,
+    x: i32,
+    y: i32,
+    window: (i32, i32),
+}
+impl Dropdown {
+    fn new(key: Item, selected: usize, row_y: i32, w: i32, h: i32) -> Self {
+        // Prefer opening below the field. Stay clear of the native search edit.
+        let below = h - row_y - 60;
+        let above = row_y + 13 - 102;
+        let page = key.count().min(10);
+        let down = below >= above || below >= page as i32 * OPTION_HEIGHT;
+        let room = if down { below } else { above };
+        let visible = page.min((room / OPTION_HEIGHT).max(1) as usize);
+        let y = if down {
+            row_y + 50
+        } else {
+            row_y + 9 - visible as i32 * OPTION_HEIGHT - 8
+        };
+        let first = selected
+            .saturating_sub(visible / 2)
+            .min(key.count() - visible);
+        Self {
+            key,
+            selected,
+            cursor: selected,
+            first,
+            visible,
+            x: w - 29 - SELECT_WIDTH,
+            y,
+            window: (w, h),
+        }
+    }
+    fn height(&self) -> i32 {
+        self.visible as i32 * OPTION_HEIGHT
+    }
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        if (self.x..self.x + SELECT_WIDTH).contains(&x)
+            && (self.y + 4..self.y + 4 + self.height()).contains(&y)
+        {
+            Some(self.first + ((y - self.y - 4) / OPTION_HEIGHT) as usize)
+        } else {
+            None
+        }
+    }
+    fn navigate(&mut self, k: u32) {
+        let last = self.key.count() - 1;
+        self.cursor = match k {
+            36 => 0,
+            35 => last,
+            38 => self.cursor.saturating_sub(1),
+            40 => (self.cursor + 1).min(last),
+            33 => self.cursor.saturating_sub(self.visible),
+            34 => (self.cursor + self.visible).min(last),
+            _ => return,
+        };
+        self.first = self
+            .first
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(self.visible));
+    }
+    fn scroll(&mut self, delta: i32) {
+        self.first =
+            (self.first as i32 + delta).clamp(0, (self.key.count() - self.visible) as i32) as usize;
+        self.cursor = self.cursor.clamp(self.first, self.first + self.visible - 1);
+    }
+    unsafe fn paint(&self, dc: HDC, pointer: Option<(i32, i32)>) {
+        let (x, y) = (self.x, self.y);
+        let height = self.height();
+        round(
+            dc,
+            x + 2,
+            y + 3,
+            SELECT_WIDTH,
+            height + 8,
+            9,
+            0x08080a,
+            0x08080a,
+        );
+        round(dc, x, y, SELECT_WIDTH, height + 8, 9, 0x202026, 0x50505b);
+        let hover = pointer.and_then(|(px, py)| self.hit(px, py));
+        for i in self.first..self.first + self.visible {
+            let top = y + 4 + (i - self.first) as i32 * OPTION_HEIGHT;
+            if i == self.cursor || hover == Some(i) {
+                let fill = if i == self.cursor { 0x38383f } else { 0x2c2c33 };
+                round(
+                    dc,
+                    x + 4,
+                    top,
+                    SELECT_WIDTH - 10,
+                    OPTION_HEIGHT,
+                    5,
+                    fill,
+                    fill,
+                );
+            }
+            let selected = i == self.selected;
+            if selected {
+                label(dc, x + 5, top, 22, OPTION_HEIGHT, "✓", ACCENT, true);
+            }
+            label(
+                dc,
+                x + 29,
+                top,
+                SELECT_WIDTH - 40,
+                OPTION_HEIGHT,
+                &self.key.option(i),
+                if selected { 0xffa465 } else { WHITE },
+                false,
+            );
+        }
+        if self.visible < self.key.count() {
+            let thumb = height * self.visible as i32 / self.key.count() as i32;
+            let offset =
+                (height - thumb) * self.first as i32 / (self.key.count() - self.visible) as i32;
+            rect(dc, x + SELECT_WIDTH - 5, y + 4 + offset, 3, thumb, 0x85858f);
+        }
+    }
+}
+
 pub(super) struct Panel {
     pub open: bool,
     find: HWND,
@@ -237,6 +391,7 @@ pub(super) struct Panel {
     scroll: i32,
     focus: Option<usize>,
     failed: bool,
+    dropdown: Option<Dropdown>,
 }
 impl Panel {
     pub fn new(find: HWND) -> Self {
@@ -248,6 +403,7 @@ impl Panel {
             scroll: 0,
             focus: None,
             failed: false,
+            dropdown: None,
         }
     }
     pub unsafe fn resize(&self, w: i32) {
@@ -263,6 +419,7 @@ impl Panel {
     unsafe fn rows(&mut self) -> Vec<usize> {
         let query = read(self.find);
         if self.query != query {
+            self.dropdown = None;
             self.query = query;
             self.scroll = 0;
             self.focus = None;
@@ -282,7 +439,7 @@ impl Panel {
 
 enum Control {
     Toggle(bool),
-    Choice(String),
+    Choice(usize),
     Button(&'static str),
 }
 use Control::*;
@@ -290,6 +447,7 @@ impl App {
     pub(super) unsafe fn open_panel(&mut self, page: Page) {
         self.card = None;
         self.close_picker();
+        self.panel.dropdown = None;
         self.panel.open = true;
         self.panel.page = page;
         self.panel.scroll = 0;
@@ -305,6 +463,7 @@ impl App {
         self.update();
     }
     pub(super) unsafe fn close_panel(&mut self) {
+        self.panel.dropdown = None;
         self.panel.open = false;
         self.pointer = None;
         ShowWindow(self.panel.find, SW_HIDE);
@@ -322,18 +481,23 @@ impl App {
     fn control(&self, key: Item) -> Control {
         let p = &self.prefs;
         match key {
-            Theme => Choice(THEMES[p.theme].into()),
-            Font => Choice(p.font().into()),
-            Zoom => Choice(format!("{} px", self.size)),
-            Spacing => Choice(DENSITY[p.density].into()),
+            Theme => Choice(p.theme),
+            Font => Choice(p.family),
+            Zoom => Choice((self.size - 10) as usize),
+            Spacing => Choice(p.density),
             Badges => Toggle(p.badges),
             Highlights => Toggle(p.highlights),
             Emotes => Toggle(p.emotes),
             Suggestions => Toggle(p.suggestions),
-            Pause => Choice(format!("{:?}", self.pacing.mode)),
+            Pause => Choice(
+                pacing::MODES
+                    .iter()
+                    .position(|m| *m == self.pacing.mode)
+                    .unwrap(),
+            ),
             Hover => Toggle(self.pacing.hover),
-            HistorySize => Choice(p.limit.to_string()),
-            Wheel => Choice(p.wheel.to_string()),
+            HistorySize => Choice(LIMITS.iter().position(|n| *n == p.limit).unwrap()),
+            Wheel => Choice((p.wheel - 1) as usize),
             LoginTo(i) => Button(if self.refreshing[i] {
                 "Restoring"
             } else if self.logins[i].token.is_empty() {
@@ -346,17 +510,25 @@ impl App {
             Updates => Button("Check now"),
         }
     }
-    unsafe fn change(&mut self, key: Item, d: i32) {
-        let cycle = |i: usize, n: usize| (i as i32 + d).rem_euclid(n as i32) as usize;
+    unsafe fn activate(&mut self, key: Item, row: usize, w: i32, h: i32) {
+        if let Choice(current) = self.control(key) {
+            let y = TOP + row as i32 * ROW - self.panel.scroll;
+            self.panel.dropdown = Some(Dropdown::new(key, current, y, w, h));
+            self.update();
+        } else {
+            self.change(key, 0);
+        }
+    }
+    unsafe fn change(&mut self, key: Item, index: usize) {
         let p = &mut self.prefs;
         match key {
-            Theme => p.theme = cycle(p.theme, THEMES.len()),
+            Theme => p.theme = index,
             Font => {
-                p.family = cycle(p.family, FONTS.len());
+                p.family = index;
                 self.zoom(self.size);
             }
-            Zoom => self.zoom(self.size + d),
-            Spacing => p.density = cycle(p.density, DENSITY.len()),
+            Zoom => self.zoom(10 + index as i32),
+            Spacing => p.density = index,
             Badges => p.badges = !p.badges,
             Highlights => p.highlights = !p.highlights,
             Emotes => p.emotes = !p.emotes,
@@ -364,16 +536,11 @@ impl App {
                 p.suggestions = !p.suggestions;
                 offer(self.input, None);
             }
-            Pause => {
-                let modes = pacing::MODES;
-                let i = modes.iter().position(|m| *m == self.pacing.mode).unwrap();
-                self.pacing.mode = modes[cycle(i, modes.len())];
-            }
+            Pause => self.pacing.mode = pacing::MODES[index],
             Hover => self.pacing.hover = !self.pacing.hover,
-            Wheel => p.wheel = (p.wheel + d).clamp(1, 10),
+            Wheel => p.wheel = index as i32 + 1,
             HistorySize => {
-                let i = LIMITS.iter().position(|n| *n == p.limit).unwrap();
-                p.limit = LIMITS[(i as i32 + d).clamp(0, LIMITS.len() as i32 - 1) as usize];
+                p.limit = LIMITS[index];
                 for room in &mut self.rooms {
                     room.set_limit(p.limit);
                 }
@@ -428,6 +595,11 @@ impl App {
         self.update();
     }
     pub(super) unsafe fn panel_scroll(&mut self, delta: i32) {
+        if let Some(menu) = &mut self.panel.dropdown {
+            menu.scroll(delta.signum() * 3);
+            self.update();
+            return;
+        }
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
         let count = self.panel.rows().len();
@@ -437,6 +609,22 @@ impl App {
     }
     pub(super) unsafe fn panel_key(&mut self, k: u32, ctrl: bool) -> bool {
         let find = self.panel.find;
+        if GetFocus() == find {
+            self.panel.dropdown = None;
+        }
+        if let Some(mut menu) = self.panel.dropdown.take() {
+            match k {
+                27 => {}
+                13 | 32 => self.change(menu.key, menu.cursor),
+                9 | 70 if ctrl || k == 9 => return self.panel_key(k, ctrl),
+                _ => {
+                    menu.navigate(k);
+                    self.panel.dropdown = Some(menu);
+                }
+            }
+            self.update();
+            return true;
+        }
         if ctrl && k == 9 {
             let i = PAGES.iter().position(|p| *p == self.panel.page).unwrap();
             let step = if GetKeyState(16) < 0 {
@@ -448,6 +636,7 @@ impl App {
             return true;
         }
         if ctrl && k == 70 {
+            self.panel.focus = None;
             SetFocus(find);
             SendMessageW(find, 0xb1, 0, -1);
             return true;
@@ -485,12 +674,19 @@ impl App {
                     .max(y + ROW - (r.bottom - FOOT - TOP))
                     .max(0);
             }
-            37 | 39 | 13 | 32 if self.panel.focus.is_some() => {
-                if let Some(&i) = rows.get(self.panel.focus.unwrap()) {
-                    let key = ITEMS[i].1;
-                    if k == 13 || k == 32 || matches!(self.control(key), Choice(_)) {
-                        self.change(key, if k == 37 { -1 } else { 1 });
-                    }
+            13 | 32 if self.panel.focus.is_some() && GetFocus() != find => {
+                let row = self.panel.focus.unwrap();
+                if let Some(&i) = rows.get(row) {
+                    let mut r = RECT::default();
+                    GetClientRect(self.hw, &mut r);
+                    let y = row as i32 * ROW;
+                    self.panel.scroll = self
+                        .panel
+                        .scroll
+                        .min(y)
+                        .max(y + ROW - (r.bottom - FOOT - TOP))
+                        .max(0);
+                    self.activate(ITEMS[i].1, row, r.right, r.bottom);
                 }
             }
             13 if !rows.is_empty() => {
@@ -505,6 +701,19 @@ impl App {
         true
     }
     pub(super) unsafe fn panel_click(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if let Some(mut menu) = self.panel.dropdown.take() {
+            if let Some(i) = menu.hit(x, y) {
+                if menu.visible < menu.key.count() && x >= menu.x + SELECT_WIDTH - 9 {
+                    let target = (y - menu.y - 4) * menu.key.count() as i32 / menu.height();
+                    menu.scroll(target - menu.first as i32 - menu.visible as i32 / 2);
+                    self.panel.dropdown = Some(menu);
+                } else {
+                    self.change(menu.key, i);
+                }
+            }
+            self.update();
+            return;
+        }
         let side = left(w);
         if x >= side && y >= h - FOOT {
             if x >= w - 106 {
@@ -550,10 +759,10 @@ impl App {
             SetFocus(self.hw);
             let right = w - 29;
             match self.control(key) {
-                Toggle(_) => self.change(key, 1),
-                Button(_) if (right - 104..right).contains(&x) => self.change(key, 1),
-                Choice(_) if (right - 136..right).contains(&x) => {
-                    self.change(key, if x < right - 104 { -1 } else { 1 })
+                Toggle(_) => self.change(key, 0),
+                Button(_) if (right - 104..right).contains(&x) => self.change(key, 0),
+                Choice(_) if (right - SELECT_WIDTH..right).contains(&x) => {
+                    self.activate(key, i, w, h)
                 }
                 _ => self.update(),
             }
@@ -577,6 +786,15 @@ impl App {
     pub(super) unsafe fn paint_panel(&mut self, dc: HDC, w: i32, h: i32) {
         let side = left(w);
         let rows = self.panel.rows();
+        if GetFocus() == self.panel.find
+            || self
+                .panel
+                .dropdown
+                .as_ref()
+                .is_some_and(|menu| menu.window != (w, h))
+        {
+            self.panel.dropdown = None;
+        }
         let query = !self.panel.query.trim().is_empty();
         let max = self.panel.max_scroll(rows.len(), h);
         self.panel.scroll = self.panel.scroll.min(max);
@@ -669,7 +887,7 @@ impl App {
             }
             let action = self.control(key);
             let len = match action {
-                Choice(_) => 136,
+                Choice(_) => SELECT_WIDTH,
                 Button(_) => 104,
                 Toggle(_) => 40,
             };
@@ -725,11 +943,37 @@ impl App {
                     );
                 }
                 Choice(value) => {
-                    round(dc, right - 136, y + 13, 136, 33, 8, 0x28282f, 0x414149);
-                    label(dc, right - 109, y + 13, 82, 33, &value, WHITE, true);
-                    SelectObject(dc, self.title_font);
-                    label(dc, right - 136, y + 11, 28, 33, "‹", orange, true);
-                    label(dc, right - 28, y + 11, 28, 33, "›", orange, true);
+                    let open = self.panel.dropdown.as_ref().is_some_and(|m| m.key == key);
+                    round(
+                        dc,
+                        right - SELECT_WIDTH,
+                        y + 13,
+                        SELECT_WIDTH,
+                        33,
+                        8,
+                        0x28282f,
+                        if open { ACCENT } else { 0x414149 },
+                    );
+                    label(
+                        dc,
+                        right - SELECT_WIDTH + 12,
+                        y + 13,
+                        SELECT_WIDTH - 40,
+                        33,
+                        &key.option(value),
+                        WHITE,
+                        false,
+                    );
+                    label(
+                        dc,
+                        right - 30,
+                        y + 13,
+                        25,
+                        33,
+                        if open { "▴" } else { "▾" },
+                        orange,
+                        true,
+                    );
                 }
                 Button(text) => {
                     round(dc, right - 104, y + 13, 104, 33, 8, 0x2c2c34, 0x43434a);
@@ -848,6 +1092,10 @@ impl App {
         round(dc, w - 103, h - 42, 87, 32, 8, ACCENT, ACCENT);
         SelectObject(dc, self.small);
         label(dc, w - 103, h - 42, 87, 32, "Done", 0x20150e, true);
+        if let Some(menu) = &self.panel.dropdown {
+            SelectObject(dc, small);
+            menu.paint(dc, self.pointer);
+        }
         SelectObject(dc, old);
         DeleteObject(small);
     }
@@ -861,9 +1109,28 @@ pub(super) unsafe fn check(a: &mut App) {
     a.paint(dc, 740, 800);
     a.panel_click(740 - 42, TOP + ROW * 2 + 25, 740, 800);
     assert!(a.panel.open);
+    assert_eq!(a.size, previous);
+    assert!(a.panel.dropdown.is_some());
+    a.paint(dc, 740, 800);
+    a.panel_key(40, false);
+    a.panel_key(27, false);
+    assert!(a.panel.open && a.panel.dropdown.is_none());
+    assert_eq!(a.size, previous);
+    a.panel_key(13, false);
+    a.panel_key(40, false);
+    a.panel_key(13, false);
     assert_eq!(a.size, (previous + 1).min(36));
+    a.panel_click(480 - 50, TOP + 25, 480, 320);
+    a.paint(dc, 480, 320);
+    assert!(a.panel.dropdown.is_some());
+    a.panel_click(200, 110, 480, 320);
+    assert!(a.panel.dropdown.is_none());
     a.open_panel(Buffers);
     a.panel_click(740 - 155, TOP + 25, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    let (x, y) = (menu.x + 40, menu.y + 4 + OPTION_HEIGHT + 10);
+    a.panel_click(x, y, 740, 800);
+    assert!(a.panel.dropdown.is_none());
     assert_eq!(a.prefs.limit, 200);
     assert!(
         a.rooms
@@ -884,6 +1151,26 @@ pub(super) unsafe fn check(a: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dropdown_bounds_and_navigation() {
+        for h in [320, 400, 800] {
+            for y in (TOP - ROW..h - FOOT).step_by(10) {
+                for key in [Zoom, Theme, Font, Pause, HistorySize, Wheel, Spacing] {
+                    let last = key.count() - 1;
+                    let mut menu = Dropdown::new(key, last, y, 480, h);
+                    assert!(menu.y >= 85 && menu.y + menu.height() + 8 <= h);
+                    assert_eq!(menu.hit(menu.x + 10, menu.y + menu.height()), Some(last));
+                    menu.navigate(36);
+                    assert_eq!(menu.hit(menu.x + 10, menu.y + 5), Some(0));
+                    menu.navigate(35);
+                    assert_eq!(menu.cursor, last);
+                    menu.scroll(-100);
+                    assert_eq!(menu.first, 0);
+                    assert_eq!(menu.selected, last);
+                }
+            }
+        }
+    }
     #[test]
     fn limits_cover_live_paused_and_combined_chat() {
         let room = || {
