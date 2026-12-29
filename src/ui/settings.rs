@@ -5,6 +5,8 @@ use std::{fs, path::Path};
 
 pub(super) const DEFAULT_LIMIT: usize = 350;
 const LIMITS: [usize; 5] = [100, 200, DEFAULT_LIMIT, 500, 1000];
+// Zero selects automatic sizing. Fixed values are heights in pixels.
+const EMOTE_HEIGHTS: [i32; 10] = [0, 20, 24, 28, 32, 40, 48, 56, 64, 80];
 const FONTS: [&str; 4] = ["Segoe UI", "Calibri", "Arial", "Consolas"];
 const THEMES: [&str; 4] = ["Charcoal", "Midnight", "Graphite", "Black"];
 const DENSITY: [&str; 3] = ["Compact", "Normal", "Roomy"];
@@ -15,6 +17,7 @@ pub(super) struct Prefs {
     theme: usize,
     family: usize,
     density: usize,
+    emote_px: i32,
     pub limit: usize,
     pub wheel: i32,
     pub badges: bool,
@@ -28,6 +31,7 @@ impl Default for Prefs {
             theme: 0,
             family: 0,
             density: 1,
+            emote_px: 0,
             limit: DEFAULT_LIMIT,
             wheel: 3,
             badges: true,
@@ -49,6 +53,9 @@ impl Prefs {
         if !LIMITS.contains(&p.limit) {
             p.limit = DEFAULT_LIMIT
         }
+        if !EMOTE_HEIGHTS.contains(&p.emote_px) {
+            p.emote_px = 0;
+        }
         p.theme = p.theme.min(THEMES.len() - 1);
         p.family = p.family.min(FONTS.len() - 1);
         p.density = p.density.min(DENSITY.len() - 1);
@@ -62,6 +69,13 @@ impl Prefs {
     }
     pub fn background(&self) -> u32 {
         [BG, 0x101827, 0x202125, 0x000000][self.theme]
+    }
+    pub fn emote_height(&self, text_size: i32) -> i32 {
+        if self.emote_px == 0 {
+            ((text_size * 9 + 2) / 4).clamp(48, 80)
+        } else {
+            self.emote_px
+        }
     }
     pub fn spacing(&self) -> i32 {
         [5, 9, 15][self.density]
@@ -97,6 +111,7 @@ enum Item {
     Theme,
     Font,
     Zoom,
+    EmoteSize,
     Spacing,
     Badges,
     Highlights,
@@ -130,6 +145,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Zoom,
         "Text size",
         "Zoom with Ctrl and the mouse wheel",
+    ),
+    (
+        Appearance,
+        EmoteSize,
+        "Emote size",
+        "Auto scales with text from 48 to 80 px.",
     ),
     (
         Appearance,
@@ -235,6 +256,7 @@ impl Item {
             Theme => THEMES.len(),
             Font => FONTS.len(),
             Zoom => 27,
+            EmoteSize => EMOTE_HEIGHTS.len(),
             Spacing => DENSITY.len(),
             Pause => pacing::MODES.len(),
             HistorySize => LIMITS.len(),
@@ -246,6 +268,8 @@ impl Item {
         match self {
             Theme => THEMES[i].into(),
             Font => FONTS[i].into(),
+            EmoteSize if i == 0 => "Auto".into(),
+            EmoteSize => format!("{} px", EMOTE_HEIGHTS[i]),
             Zoom => format!("{} px", 10 + i),
             Spacing => DENSITY[i].into(),
             Pause => format!("{:?}", pacing::MODES[i]),
@@ -429,7 +453,7 @@ impl Panel {
     fn max_scroll(&self, count: usize, h: i32) -> i32 {
         let extra = match self.page {
             _ if !self.query.trim().is_empty() => 0,
-            Appearance => 178,
+            Appearance => 216,
             Buffers => 68,
             _ => 0,
         };
@@ -483,6 +507,12 @@ impl App {
         match key {
             Theme => Choice(p.theme),
             Font => Choice(p.family),
+            EmoteSize => Choice(
+                EMOTE_HEIGHTS
+                    .iter()
+                    .position(|n| *n == p.emote_px)
+                    .unwrap_or(0),
+            ),
             Zoom => Choice((self.size - 10) as usize),
             Spacing => Choice(p.density),
             Badges => Toggle(p.badges),
@@ -527,6 +557,7 @@ impl App {
                 p.family = index;
                 self.zoom(self.size);
             }
+            EmoteSize => p.emote_px = EMOTE_HEIGHTS[index],
             Zoom => self.zoom(10 + index as i32),
             Spacing => p.density = index,
             Badges => p.badges = !p.badges,
@@ -987,12 +1018,14 @@ impl App {
             SelectObject(dc, self.small);
             label(dc, x + 2, y, w - x - 20, 24, "Preview", muted, false);
             let line = self.size + self.prefs.spacing() + 6;
+            let emote = self.prefs.emote_height(self.size);
+            let first = line.max(emote + 7);
             round(
                 dc,
                 x,
                 y + 34,
                 w - x - 16,
-                2 * line + 14,
+                first + line + 14,
                 10,
                 self.prefs.background(),
                 0x323239,
@@ -1002,7 +1035,8 @@ impl App {
                 (0, "Luna:", "What a play!", 0x76dafc),
                 (1, "Kai:", "One more round?", 0xf1a2d0),
             ] {
-                let top = y + 41 + i * line;
+                let top = y + 41 + i * first;
+                let line = if i == 0 { first } else { line };
                 if i == 0 && self.prefs.badges {
                     glyph::star(
                         dc,
@@ -1019,7 +1053,18 @@ impl App {
                 label(dc, tx, top, size.cx + 3, line, name, color, false);
                 let start = tx + size.cx + self.size / 3;
                 SelectObject(dc, self.normal);
-                label(dc, start, top, w - start - 26, line, text, WHITE, false);
+                let end = w - 26;
+                if i == 0 {
+                    let chars = wide(text);
+                    GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut size);
+                    let ex = (start + size.cx + self.size / 3).min(end - emote);
+                    if ex - start > 24 {
+                        label(dc, start, top, ex - start - 4, line, text, WHITE, false);
+                    }
+                    glyph::smile(dc, ex + emote / 2, top + line / 2, emote / 2, 0xffc15a);
+                } else {
+                    label(dc, start, top, end - start, line, text, WHITE, false);
+                }
             }
         }
         if !query && self.panel.page == Buffers {
@@ -1120,6 +1165,16 @@ pub(super) unsafe fn check(a: &mut App) {
     a.panel_key(40, false);
     a.panel_key(13, false);
     assert_eq!(a.size, (previous + 1).min(36));
+    let text_size = a.size;
+    a.panel_click(740 - 50, TOP + ROW * 3 + 25, 740, 800);
+    a.paint(dc, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    assert_eq!(menu.key, EmoteSize);
+    let (x, y) = (menu.x + 35, menu.y + 4 + OPTION_HEIGHT * 8 + 10);
+    a.panel_click(x, y, 740, 800);
+    assert_eq!(a.prefs.emote_height(a.size), 64);
+    assert_eq!(a.size, text_size);
+    a.paint(dc, 740, 800);
     a.panel_click(480 - 50, TOP + 25, 480, 320);
     a.paint(dc, 480, 320);
     assert!(a.panel.dropdown.is_some());
@@ -1155,7 +1210,16 @@ mod tests {
     fn dropdown_bounds_and_navigation() {
         for h in [320, 400, 800] {
             for y in (TOP - ROW..h - FOOT).step_by(10) {
-                for key in [Zoom, Theme, Font, Pause, HistorySize, Wheel, Spacing] {
+                for key in [
+                    Zoom,
+                    EmoteSize,
+                    Theme,
+                    Font,
+                    Pause,
+                    HistorySize,
+                    Wheel,
+                    Spacing,
+                ] {
                     let last = key.count() - 1;
                     let mut menu = Dropdown::new(key, last, y, 480, h);
                     assert!(menu.y >= 85 && menu.y + menu.height() + 8 <= h);
@@ -1212,7 +1276,8 @@ mod tests {
     #[test]
     fn search_across_categories() {
         assert_eq!(results(Accounts, "  ZoOM "), vec![2]);
-        assert_eq!(results(Chat, "buffers history"), vec![10]);
+        assert_eq!(ITEMS[results(Chat, "buffers history")[0]].1, HistorySize);
+        assert_eq!(ITEMS[results(Chat, "emote size")[0]].1, EmoteSize);
         assert!(results(Accounts, "unrelated").is_empty());
     }
     #[test]
@@ -1221,14 +1286,26 @@ mod tests {
             std::env::temp_dir().join(format!("rusterino-prefs-{}.json", std::process::id()));
         let p = Prefs {
             family: 2,
+            emote_px: 48,
             limit: 500,
             emotes: false,
             ..Default::default()
         };
         p.save(&file).unwrap();
         assert_eq!(Prefs::from_path(&file), p);
-        fs::write(&file, br#"{"wheel":-30,"family":900,"limit":99999}"#).unwrap();
+        assert_eq!(p.emote_height(10), 48);
+        assert_eq!(p.emote_height(36), 48);
+        fs::write(&file, b"{}").unwrap();
+        let old = Prefs::from_path(&file);
+        assert_eq!(old.emote_height(18), 48);
+        assert_eq!(old.emote_height(36), 80);
+        fs::write(
+            &file,
+            br#"{"emote_px":999,"wheel":-30,"family":900,"limit":99999}"#,
+        )
+        .unwrap();
         let p = Prefs::from_path(&file);
+        assert_eq!(p.emote_height(27), 61);
         assert_eq!((p.wheel, p.font(), p.limit), (1, "Consolas", DEFAULT_LIMIT));
         fs::remove_file(file).unwrap();
     }

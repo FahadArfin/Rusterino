@@ -1025,6 +1025,7 @@ impl App {
             let mut rows = Vec::new();
             let mut added = 0;
             let cap = (self.size + 15) * 4;
+            let emote_h = self.prefs.emote_height(self.size);
             // Keep ordinary single-source frames allocation-free for the timeline.
             let picked = self.selection.range.and_then(|range| match range {
                 Range(Point(id, 1), Point(end, usize::MAX)) if id == end => Some(id),
@@ -1049,7 +1050,6 @@ impl App {
                     self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + self.prefs.spacing();
                 // Only rows containing an emote grow. Keep the surrounding text rhythm.
-                let emote_h = (self.size * 16 + 4) / 9;
                 let mut layout = vec![(0, lineh)];
                 let mut spans = Vec::new();
                 let badge_size = self.size.clamp(16, 32);
@@ -1265,8 +1265,7 @@ impl App {
                             self.cache.chat_retry = Some(url.clone());
                         }
                         self.animating |= b.animated() && y + lineh >= 94;
-                        let height = ((width * b.h + b.w / 2) / b.w.max(1))
-                            .clamp(1, (self.size * 16 + 4) / 9);
+                        let height = ((width * b.h + b.w / 2) / b.w.max(1)).clamp(1, emote_h);
                         icon(dc, b, x, y + (lineh - height) / 2, width, height);
                         continue;
                     }
