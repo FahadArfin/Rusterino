@@ -38,19 +38,12 @@ fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, 
     let start = active.saturating_sub(count / 2).min(names.len() - count);
     let visible = &names[start..start + count];
     let mut extra = (budget - ACTIVE_MIN - (count as i32 - 1) * (OTHER_MIN + GAP)).max(0);
-    let preferred = |i: usize, len: usize| {
-        let base = if i == active { 16 } else { 8 };
-        base + 9 * len.saturating_sub(3).min(12) as i32
-    };
-    let mut wanted: i32 = visible
-        .iter()
-        .enumerate()
-        .map(|(i, &len)| preferred(start + i, len))
-        .sum();
+    let preferred = |len: usize| 8 + 9 * len.saturating_sub(3).min(12) as i32;
+    let mut wanted: i32 = visible.iter().map(|&len| preferred(len)).sum();
     extra = extra.min(wanted);
     for (i, &len) in visible.iter().enumerate() {
         let index = start + i;
-        let wish = preferred(index, len);
+        let wish = preferred(len);
         let share = extra * wish / wanted;
         let width = if index == active {
             ACTIVE_MIN.min(budget.max(0))
@@ -89,16 +82,25 @@ pub(super) fn hit(w: i32, rooms: &[Room], active: usize, x: i32) -> Action {
     hit
 }
 
-pub(super) fn hover(w: i32, rooms: &[Room], active: usize, x: i32, y: i32) -> bool {
-    (TOP..TOP + HEIGHT).contains(&y) && hit(w, rooms, active, x) == Action::Select(active)
+pub(super) fn hover(w: i32, rooms: &[Room], active: usize, x: i32, y: i32) -> Action {
+    if (TOP..TOP + HEIGHT).contains(&y) {
+        hit(w, rooms, active, x)
+    } else {
+        Action::None
+    }
 }
 
-unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool) {
-    if active {
-        rect(dc, x, TOP, width, HEIGHT, 0x48484b);
-        rect(dc, x, TOP, width, 3, 0x29c9f2);
+unsafe fn tab(dc: HDC, x: i32, width: i32, r: &Room, active: bool, hot: bool) {
+    let fill = if active {
+        0x373941
+    } else if hot {
+        0x27282e
     } else {
-        round(dc, x, TOP, width, HEIGHT, 10, 0x19191b, 0x39393c);
+        0x19191d
+    };
+    round(dc, x, TOP, width, HEIGHT, 10, fill, fill);
+    if active {
+        round(dc, x + 12, TOP, width - 24, 3, 1, 0x44cef2, 0x44cef2);
     }
     glyph::platform(dc, x + 18, CY + 1, 9, r.site);
     label(
@@ -159,16 +161,31 @@ pub(super) unsafe fn details(dc: HDC, w: i32, rooms: &[Room], active: usize) {
     DeleteObject(detail);
 }
 
-pub(super) unsafe fn paint(dc: HDC, w: i32, rooms: &[Room], active: usize, small: HFONT) {
+pub(super) unsafe fn paint(
+    dc: HDC,
+    w: i32,
+    rooms: &[Room],
+    active: usize,
+    small: HFONT,
+    hover: Action,
+) {
     let old = SelectObject(dc, small);
     strip(w, rooms, active, |action, x, width| {
         let cx = x + width / 2;
         match action {
-            Action::Select(i) => tab(dc, x, width, &rooms[i], i == active),
+            Action::Select(i) => tab(dc, x, width, &rooms[i], i == active, hover == action),
             Action::Add | Action::More => {
-                round(dc, x, TOP, width, HEIGHT, 10, 0x111113, 0x343437);
+                if hover == action {
+                    round(dc, cx - 15, CY - 15, 30, 30, 15, 0x2b2c32, 0x2b2c32);
+                }
                 if action == Action::Add {
-                    glyph::plus(dc, cx, CY, 9, 0xf3f1ef);
+                    glyph::plus(
+                        dc,
+                        cx,
+                        CY,
+                        8,
+                        if hover == action { WHITE } else { 0xc6c8d1 },
+                    );
                 } else {
                     for dx in [-7, 0, 7] {
                         round(dc, cx + dx - 2, CY - 2, 4, 4, 2, 0xd7d5d3, 0xd7d5d3)
@@ -202,8 +219,8 @@ mod tests {
             [
                 (Action::Select(0), 14, 96),
                 (Action::Select(1), 119, 132),
-                (Action::Select(2), 260, 104),
-                (Action::Add, 373, 36),
+                (Action::Select(2), 260, 96),
+                (Action::Add, 365, 36),
                 (Action::Status, 676, 36),
             ]
         );

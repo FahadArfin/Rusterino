@@ -14,7 +14,7 @@
 
 [Get started](#start) &nbsp; / &nbsp; [Memory tests](#memory-tests) &nbsp; / &nbsp; [Shortcuts](#message-field-shortcuts) &nbsp; / &nbsp; [Accounts](#accounts) &nbsp; / &nbsp; [Build](#build)
 
-<a href="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png"><img width="48%" src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png" alt="Rusterino showing a highlighted mention and a hover reply button"></a>
+<a href="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png"><img width="48%" src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/chat.png" alt="Rusterino showing a highlighted mention and a reply button"></a>
 <a href="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/picker.png"><img width="48%" src="https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/picker.png" alt="The 7TV tab in Rusterino's emote picker"></a>
 
 <sub>Rusterino on Windows with sample chat and real emote previews. Click either screenshot to enlarge.</sub>
@@ -25,7 +25,7 @@
 
 - **Follow several streams.** Switch tabs or link the same streamer across services. Combine chats when signed in to all three platforms.
 - **Catch a message before it scrolls away.** Adaptive pauses group busy chat into short batches. [Scroll up to read](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/pause.png) and click the banner to catch up.
-- **Reply without losing your place.** Mentions of your account light up in blue. Hover to reply, or use **Ctrl+↑ / ↓** to choose a message.
+- **Reply without losing your place.** Mentions of your account light up in blue. Click a message for Reply and Copy, or use **Ctrl+↑ / ↓** to choose a message.
 - **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. Press **Tab** to accept a live suggestion and **Enter** to send.
 
 ## Memory tests
@@ -75,7 +75,7 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 - **Ctrl+wheel** or **Ctrl+plus/minus** adjusts text and emote size. **Ctrl+0** resets zoom.
 - Scroll up or press **Page Up** to pause while new messages keep arriving. Click **More messages below** or press **End** to glide back to live chat. Scroll up again to stop the glide. While paused, each source keeps up to 350 previous messages and the latest 350 incoming messages.
 - Open **Sign in** in the title bar to connect an account. Press **Enter** in the message field to send.
-- Mentions appear in blue. Messages tagging your signed-in handle and Twitch replies to you stay highlighted in blue. Hover over a message to reveal its reply arrow. Click the arrow to select a message and press **Enter** to reply. Moving the pointer away hides the arrow and keeps your reply active. Click the arrow again or press **Esc** to cancel without clearing your draft.
+- Mentions appear in blue. Messages tagging your signed-in handle and Twitch replies to you stay highlighted in blue. Click a message to reveal Reply and Copy. Click the arrow, type your reply and press **Enter** to send. Press **Esc** to cancel without clearing your draft.
 - In combined chat, replying switches the composer to the original platform and restores that platform’s draft. Twitch and Kick use the original message ID when available. YouTube and messages without a supported ID use a plain @mention of the sender. YouTube display names may differ from handles.
 - Hover over the selected tab to see compact counts for the selected platform. The red eye shows viewers when available. The people icon counts distinct accounts seen chatting in the last five minutes, starting when you connect. A red dot means at least one linked stream reported a live viewer count. Counts refresh about once a minute and can be unavailable. Click the signal icon for channel status.
 - Opening matching Twitch and Kick handles groups them in one tab. Right-click the tab to switch platforms or link another channel, including a YouTube live URL. Check that matching handles belong to the same streamer. You can close a single source from the menu.

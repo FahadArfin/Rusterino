@@ -69,7 +69,13 @@ impl Reply {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Action {
+    Reply,
+    Copy,
+}
 pub(super) struct Button {
+    pub action: Action,
     pub seq: u64,
     pub x: i32,
     pub y: i32,
@@ -107,6 +113,7 @@ impl App {
         if let Some(l) = next {
             self.start_reply(l.seq)
         } else if !older {
+            self.selection = Selection::default();
             self.cancel_reply();
         }
     }
@@ -115,6 +122,7 @@ impl App {
             return;
         };
         if r.reply.as_ref().is_some_and(|reply| reply.seq == seq) {
+            self.selection = Selection::default();
             self.cancel_reply();
             return;
         }
@@ -188,37 +196,50 @@ pub(super) unsafe fn check(
     set(a.input, "unsent");
     let dc = GetDC(a.hw);
     a.paint(dc, 640, 410);
-    assert!(a.reply_buttons.is_empty());
+    assert!(a.message_buttons.is_empty());
     let y = 410 - 79 - 16;
-    a.pointer = Some((120, y - 33));
-    a.paint(dc, 640, 410);
-    assert_eq!(a.reply_buttons.len(), 1);
-    let ordinary = a.reply_buttons[0].seq;
+    let pick = |a: &mut App, y| {
+        a.pointer = Some((120, y));
+        a.paint(dc, 640, 410);
+        assert!(a.message_buttons.is_empty());
+        a.click(120, y);
+        a.finish_selection(120, y);
+        a.pointer = None;
+        a.paint(dc, 640, 410);
+        assert_eq!(a.message_buttons.len(), 2);
+        let [reply, copy] = a.message_buttons.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(reply.action, Action::Reply);
+        assert_eq!(copy.action, Action::Copy);
+        assert!(copy.hit(copy.x, y) && !reply.hit(copy.x, y));
+        (reply.x, reply.seq)
+    };
+    let (_, ordinary) = pick(a, y - 33);
     a.pointer = Some((120, y));
     a.paint(dc, 640, 410);
-    assert_eq!(a.reply_buttons.len(), 1);
-    assert_ne!(a.reply_buttons[0].seq, ordinary);
-    let b = &a.reply_buttons[0];
-    let (x, y) = (b.x, b.y);
+    assert_eq!(a.message_buttons[0].seq, ordinary);
+    assert!(a.key(27));
+    let (x, mention) = pick(a, y);
+    assert_ne!(ordinary, mention);
+    assert_eq!(a.selection.text, "@Viewer, did you see that play?");
     a.click(x, y);
     assert_eq!(a.rooms[0].site, Site::Kick);
     assert!(a.rooms[0].combined);
     assert_eq!(read(a.input), "kick draft");
     assert_eq!(a.rooms[0].reply.as_ref().unwrap().name, "shivy");
-    a.paint(dc, 640, 410);
-    assert_eq!(a.reply_buttons[0].y, y);
+    pick(a, y);
     a.click(x, y);
     assert!(a.rooms[0].reply.is_none());
+    pick(a, y);
     a.click(x, y);
     assert!(a.key(27));
     assert!(a.rooms[0].reply.is_none());
     assert_eq!(read(a.input), "kick draft");
+    pick(a, y);
+    a.click(x, y);
     a.paint(dc, 640, 410);
-    let b = &a.reply_buttons[0];
-    a.click(b.x, b.y);
-    a.pointer = None;
-    a.paint(dc, 640, 410);
-    assert!(a.reply_buttons.is_empty());
+    assert!(a.message_buttons.is_empty());
     assert!(a.rooms[0].reply.is_some());
     a.send(false);
     let reply = kick.try_recv().unwrap();

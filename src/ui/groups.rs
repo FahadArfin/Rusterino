@@ -112,10 +112,13 @@ mod tests {
             fixture(Site::Kick, "first").0,
             fixture(Site::Twitch, "demo").0,
         ];
-        assert!(!tabs::hover(722, &rooms, 1, 45, 60));
-        assert!(tabs::hover(722, &rooms, 1, 151, 60));
-        assert!(!tabs::hover(722, &rooms, 1, 151, 79));
-        assert!(!tabs::hover(722, &rooms, 1, 151, 43));
+        assert_eq!(tabs::hover(722, &rooms, 1, 45, 60), tabs::Action::Select(0));
+        assert_eq!(
+            tabs::hover(722, &rooms, 1, 151, 60),
+            tabs::Action::Select(1)
+        );
+        assert_eq!(tabs::hover(722, &rooms, 1, 151, 79), tabs::Action::None);
+        assert_eq!(tabs::hover(722, &rooms, 1, 151, 43), tabs::Action::None);
     }
 }
 

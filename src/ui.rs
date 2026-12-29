@@ -440,9 +440,9 @@ struct App {
     library: crate::library::Library,
     joining: bool,
     link_to: Option<usize>,
-    tab_hover: bool,
+    tab_hover: tabs::Action,
     pointer: Option<(i32, i32)>,
-    reply_buttons: Vec<replies::Button>,
+    message_buttons: Vec<replies::Button>,
     body_font: HFONT,
     title_font: HFONT,
     testing: bool,
@@ -488,7 +488,7 @@ impl App {
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.draft = read(self.input)
         }
-        self.reply_buttons.clear();
+        self.message_buttons.clear();
         self.active = i;
         self.notice.clear();
         if let Some(r) = self.rooms.get_mut(i) {
@@ -897,8 +897,11 @@ impl App {
             (hover && cursor.y >= 94 && !self.picker.open).then_some((cursor.x, cursor.y));
         dirty |= self.pointer != pointer;
         self.pointer = pointer;
-        let hover =
-            hover && tabs::hover(self.width(), &self.rooms, self.active, cursor.x, cursor.y);
+        let hover = if hover {
+            tabs::hover(self.width(), &self.rooms, self.active, cursor.x, cursor.y)
+        } else {
+            tabs::Action::None
+        };
         dirty |= self.tab_hover != hover;
         self.tab_hover = hover;
         if self.picker.open {
@@ -966,11 +969,11 @@ impl App {
             label(dc, w - 118, 42, 74, 39, "Join", 0xffbc90, true);
             glyph::close(dc, w - 22, 62, 8, WHITE);
         } else {
-            tabs::paint(dc, w, &self.rooms, self.active, self.small);
+            tabs::paint(dc, w, &self.rooms, self.active, self.small, self.tab_hover);
         }
         self.animating = false;
         self.selection.spans.clear();
-        self.reply_buttons.clear();
+        self.message_buttons.clear();
         if let Some(r) = self.rooms.get_mut(self.active) {
             if r.visible_len() == 0 {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
@@ -997,6 +1000,10 @@ impl App {
             let mut added = 0;
             let cap = (self.size + 15) * 4;
             // Keep ordinary single-source frames allocation-free for the timeline.
+            let picked = self.selection.range.and_then(|range| match range {
+                Range(Point(id, 1), Point(end, usize::MAX)) if id == end => Some(id),
+                _ => None,
+            });
             let mixed = r
                 .combined
                 .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true));
@@ -1054,7 +1061,12 @@ impl App {
                         .map(|b| (lineh - 1) * b.w / b.h.max(1))
                         .unwrap_or(extent.cx)
                         .min(w - 28);
-                    let right_margin = if row == 0 && personal { 46 } else { 12 };
+                    let right_margin =
+                        if row == 0 && picked == Some(l.seq) && self.selection.anchor.is_none() {
+                            76
+                        } else {
+                            12
+                        };
                     if x + width > w - right_margin && x > 14 {
                         x = 14;
                         row += 1
@@ -1104,8 +1116,20 @@ impl App {
                 if bottom >= edge {
                     continue;
                 }
-                if personal {
+                let selected = picked == Some(l.seq);
+                if selected {
+                    rect(
+                        dc,
+                        0,
+                        bottom,
+                        w,
+                        height,
+                        if personal { 0x233754 } else { 0x22242b },
+                    );
+                } else if personal {
                     rect(dc, 0, bottom, w, height, 0x192338);
+                }
+                if personal {
                     rect(dc, 4, bottom, 3, height, 0x76b9ff);
                 }
                 let badge = (self.size * 2 / 5).max(5);
@@ -1146,12 +1170,14 @@ impl App {
                                 0
                             },
                     });
-                    if self
-                        .selection
-                        .range
-                        .is_some_and(|range| range.contains(point))
+                    if !selected
+                        && self
+                            .selection
+                            .range
+                            .is_some_and(|range| range.contains(point))
                     {
-                        rect(dc, x - 2, y, width + 4, lineh, 0x514389);
+                        let gap = self.size / 3;
+                        rect(dc, x - gap / 2, y, width + gap, lineh, 0x2d4461);
                     }
                     if let Some(url) = url
                         && let Some(Some(b)) = self.cache.map.get(&url)
@@ -1192,49 +1218,53 @@ impl App {
                     };
                     label(dc, x, y, width + 2, lineh, &word, c, false);
                 }
-                let over = self
-                    .pointer
-                    .is_some_and(|(_, y)| y >= bottom && y < (bottom + height).min(edge - banner));
-                let selected = r.reply.as_ref().is_some_and(|reply| reply.seq == l.seq);
-                if over
-                    && !l.name.is_empty()
-                    && !l.name.ends_with(" · local")
-                    && self.selection.anchor.is_none()
-                {
-                    let radius = (lineh / 2 + 1).clamp(10, 14);
-                    let cy = (bottom.max(94) + height.min(lineh + 6) / 2).min(edge - radius);
-                    if cy >= 94 + radius && cy + radius <= bottom + height {
-                        let b = replies::Button {
-                            seq: l.seq,
-                            x: w - 24,
-                            y: cy,
-                            radius,
-                        };
-                        let hot = self.pointer.is_some_and(|(x, y)| b.hit(x, y));
-                        round(
-                            dc,
-                            b.x - radius,
-                            cy - radius,
-                            radius * 2,
-                            radius * 2,
-                            7,
-                            if selected {
-                                0x3576bd
-                            } else if hot {
-                                0x325886
+                if selected && self.selection.anchor.is_none() && !self.picker.open {
+                    let radius = ((lineh + 5) / 2).min(14);
+                    let cy = bottom + (lineh + 6) / 2;
+                    if cy - radius >= 94 && cy + radius <= edge - banner {
+                        for (action, x) in [
+                            (replies::Action::Reply, w - 56),
+                            (replies::Action::Copy, w - 25),
+                        ] {
+                            if action == replies::Action::Reply
+                                && (l.name.is_empty() || l.name.ends_with(" · local"))
+                            {
+                                continue;
+                            }
+                            let b = replies::Button {
+                                seq: l.seq,
+                                x,
+                                y: cy,
+                                radius,
+                                action,
+                            };
+                            let hot = self.pointer.is_some_and(|(x, y)| b.hit(x, y));
+                            let active = action == replies::Action::Reply
+                                && r.reply.as_ref().is_some_and(|reply| reply.seq == l.seq);
+                            let fill = if hot {
+                                0x424854
+                            } else if active {
+                                0x315684
                             } else {
-                                0x212d42
-                            },
-                            if selected || hot { 0x86c3ff } else { 0x3a506c },
-                        );
-                        glyph::reply(
-                            dc,
-                            b.x,
-                            cy,
-                            radius - 4,
-                            if selected || hot { WHITE } else { 0xabceff },
-                        );
-                        self.reply_buttons.push(b);
+                                0x30333c
+                            };
+                            round(
+                                dc,
+                                x - radius,
+                                cy - radius,
+                                radius * 2,
+                                radius * 2,
+                                7,
+                                fill,
+                                fill,
+                            );
+                            let draw = match action {
+                                replies::Action::Reply => glyph::reply,
+                                replies::Action::Copy => glyph::copy,
+                            };
+                            draw(dc, x, cy, 10, if hot || active { WHITE } else { 0xd5dce8 });
+                            self.message_buttons.push(b);
+                        }
                     }
                 }
                 if bottom < 94 {
@@ -1323,7 +1353,7 @@ impl App {
         if self.picker.open {
             self.draw_picker(dc, w, h);
         }
-        if self.tab_hover && !self.joining {
+        if self.tab_hover == tabs::Action::Select(self.active) && !self.joining {
             tabs::details(dc, w, &self.rooms, self.active)
         }
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
@@ -1412,8 +1442,11 @@ impl App {
             self.update();
             return;
         }
-        if let Some(b) = self.reply_buttons.iter().find(|b| b.hit(x, y)) {
-            self.start_reply(b.seq);
+        if let Some(b) = self.message_buttons.iter().find(|b| b.hit(x, y)) {
+            match b.action {
+                replies::Action::Reply => self.start_reply(b.seq),
+                replies::Action::Copy => self.copy_chat(),
+            }
             return;
         }
         {
@@ -1905,9 +1938,9 @@ pub unsafe fn run() {
         title_font,
         joining: false,
         link_to: None,
-        tab_hover: false,
+        tab_hover: tabs::Action::None,
         pointer: None,
-        reply_buttons: vec![],
+        message_buttons: vec![],
         library: if testing {
             Default::default()
         } else {

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Reply,
+    Copy,
     Smile,
     Search,
     Clock,
@@ -63,12 +64,20 @@ fn covers(shape: Shape, p: Pt) -> bool {
             || stroke(p, (x0 - size * 7.4, 21.5), (x0 + size * 7.4, 21.5), 0.95)
     };
     match shape {
+        Shape::Copy => {
+            let frame = |a: f32| {
+                let dx = x - x.clamp(a + 2., a + 11.);
+                let dy = y - y.clamp(a + 2., a + 11.);
+                ((dx * dx + dy * dy).sqrt() - 2.).abs() <= 1.05
+            };
+            frame(8.) || (frame(3.) && (x < 5.5 || y < 5.5))
+        }
         Shape::Reply => {
-            stroke(p, (9., 4.), (2., 11.), 1.25)
-                || stroke(p, (2., 11.), (9., 18.), 1.25)
-                || stroke(p, (3., 11.), (14., 11.), 1.25)
-                || (x >= 14. && y <= 19. && ring((14., 19.), 8., 1.25))
-                || stroke(p, (22., 19.), (22., 20.), 1.25)
+            stroke(p, (9., 4.), (3., 10.), 1.1)
+                || stroke(p, (3., 10.), (9., 16.), 1.1)
+                || stroke(p, (3., 10.), (14., 10.), 1.1)
+                || (x >= 14. && y <= 17. && ring((14., 17.), 7., 1.1))
+                || stroke(p, (21., 17.), (21., 20.), 1.1)
         }
         Shape::Smile => {
             ring((12., 12.), 10.25, 1.1)
@@ -324,6 +333,7 @@ macro_rules! glyph {
 }
 glyph!(smile, Smile);
 glyph!(reply, Reply);
+glyph!(copy, Copy);
 glyph!(search, Search);
 glyph!(clock, Clock);
 glyph!(close, Close);
