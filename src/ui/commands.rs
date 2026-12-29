@@ -8,12 +8,32 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("/unban", "Lift a ban or timeout"),
 ];
 
-pub(super) fn matches(prefix: &str) -> Vec<usize> {
-    COMMANDS
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (name, _))| name.starts_with(prefix).then_some(i))
-        .collect()
+const DURATIONS: &[(&str, &str)] = &[
+    ("10s", "10 seconds"),
+    ("1m", "1 minute"),
+    ("5m", "5 minutes"),
+    ("10m", "10 minutes"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum List {
+    Commands,
+    Duration,
+}
+impl List {
+    pub(super) fn rows(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Commands => COMMANDS,
+            Self::Duration => DURATIONS,
+        }
+    }
+    pub(super) fn matches(self, prefix: &str) -> Vec<usize> {
+        self.rows()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, _))| name.starts_with(prefix).then_some(i))
+            .collect()
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -27,6 +47,22 @@ struct Request<'a> {
     target: &'a str,
     action: Action,
     reason: String,
+}
+pub(super) fn valid_user(word: &str) -> bool {
+    let name = word.strip_prefix('@').unwrap_or(word);
+    !name.is_empty()
+        && name.len() <= 25
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn duration(word: &str) -> Option<u32> {
+    let (number, scale) = match word.as_bytes().last()? {
+        b'm' | b'M' => (&word[..word.len() - 1], 60),
+        b's' | b'S' => (&word[..word.len() - 1], 1),
+        _ => (word, 1),
+    };
+    let seconds = number.parse::<u32>().ok()?.checked_mul(scale)?;
+    (1..=1_209_600).contains(&seconds).then_some(seconds)
 }
 fn parse(text: &str) -> Result<Option<Request<'_>>> {
     let mut words = text.split_whitespace();
@@ -42,25 +78,15 @@ fn parse(text: &str) -> Result<Option<Request<'_>>> {
     let action = match cmd {
         "/ban" => Action::Ban,
         "/timeout" => {
-            let seconds = words
-                .next()
-                .unwrap_or("600")
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (1..=1_209_600).contains(n))
-                .ok_or("Usage • /timeout @user seconds [reason]")?;
+            let seconds = duration(words.next().unwrap_or("600"))
+                .ok_or("Usage • /timeout @user 10s or 5m [reason]")?;
             Action::Timeout(seconds)
         }
         "/unban" => Action::Unban,
         _ => return Err("Unknown command • Type / to see available commands"),
     };
     let target = user.strip_prefix('@').unwrap_or(user);
-    if target.is_empty()
-        || target.len() > 25
-        || !target
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
+    if !valid_user(user) {
         return Err(match action {
             Action::Timeout(_) => "Usage • /timeout @user [seconds] [reason]",
             Action::Ban => "Usage • /ban @user [reason]",
@@ -215,8 +241,8 @@ impl App {
 
 #[test]
 fn command_validation() {
-    assert_eq!(matches("/"), [0, 1, 2, 3]);
-    assert_eq!(matches("/ti"), [1]);
+    assert_eq!(List::Commands.matches("/"), [0, 1, 2, 3]);
+    assert_eq!(List::Commands.matches("/ti"), [1]);
     assert_eq!(parse("/me waves"), Ok(None));
     for invalid in [
         "/",
@@ -249,4 +275,27 @@ fn command_validation() {
         parse("/unban alice").unwrap().unwrap().action,
         Action::Unban
     );
+}
+
+#[test]
+fn timeout_presets_and_limits() {
+    for ((label, _), seconds) in DURATIONS.iter().zip([10, 60, 300, 600]) {
+        let text = format!("/timeout @user {label} repeated spam");
+        let req = parse(&text).unwrap().unwrap();
+        assert_eq!(req.body("42")["data"]["duration"], seconds);
+        assert_eq!(req.reason, "repeated spam");
+    }
+    assert_eq!(duration("20160m"), Some(1209600));
+    for invalid in [
+        "0s",
+        "0m",
+        "20161m",
+        "4294967295m",
+        "1ms",
+        "m",
+        "-1s",
+        "1.5m",
+    ] {
+        assert_eq!(duration(invalid), None);
+    }
 }

@@ -298,6 +298,7 @@ mod tests {
 pub(super) struct Suggestions {
     token: Option<(Bytes<usize>, String)>,
     ids: Vec<usize>,
+    list: Option<commands::List>,
     people: Vec<Person>,
     last_author_seq: Option<u64>,
     selected: usize,
@@ -320,6 +321,35 @@ struct Person {
 
 fn handle_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·')
+}
+
+// Complete only the argument under the caret. A missing @ is implicit
+// in the user slot, but never added to the draft until a name is chosen.
+fn argument(
+    text: &str,
+    caret: Bytes<usize>,
+) -> Option<(Bytes<usize>, String, Option<commands::List>)> {
+    let word = current_word(text, caret.clone())?;
+    let start = caret.start - word.len();
+    let mut args = text[..start].split_whitespace();
+    match (args.next()?, args.next(), args.next()) {
+        ("/timeout" | "/ban", None, None) => {
+            let query = word.strip_prefix('@').unwrap_or(word);
+            query.chars().all(handle_char).then(|| {
+                (
+                    start..caret.start,
+                    format!("@{}", query.to_lowercase()),
+                    None,
+                )
+            })
+        }
+        ("/timeout", Some(user), None) if commands::valid_user(user) => Some((
+            start..caret.start,
+            word.to_ascii_lowercase(),
+            Some(commands::List::Duration),
+        )),
+        _ => None,
+    }
 }
 
 fn command_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
@@ -450,13 +480,8 @@ fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> 
 
 const ROW: i32 = 36;
 impl Suggestions {
-    fn commands(&self) -> bool {
-        self.token
-            .as_ref()
-            .is_some_and(|(_, word)| word.starts_with('/'))
-    }
     fn entry<'a>(&self, room: Option<&'a Room>, row: usize) -> Option<&'a Entry> {
-        if self.commands() {
+        if self.list.is_some() {
             return None;
         }
         let id = *self.ids.get(row)?;
@@ -514,13 +539,19 @@ impl App {
         let room = self.rooms.get(self.active);
         let catalog = room.map(|room| &room.catalog);
         let mut revision = None;
+        let mut list = None;
         let token = if self.can_suggest() && GetWindowTextLengthW(self.input) > 0 {
             let text = read(self.input);
             selection(self.input, &text).and_then(|caret| {
-                if room.is_some_and(|r| r.site == Site::Twitch)
-                    && let Some(command) = command_word(&text, caret.clone())
-                {
-                    return Some(command);
+                if room.is_some_and(|r| r.site == Site::Twitch) {
+                    if let Some(command) = command_word(&text, caret.clone()) {
+                        list = Some(commands::List::Commands);
+                        return Some(command);
+                    }
+                    if let Some((range, query, kind)) = argument(&text, caret.clone()) {
+                        list = kind;
+                        return Some((range, query));
+                    }
                 }
                 mention_word(&text, caret.clone())
                     .or_else(|| shortcode(&text, caret.clone()))
@@ -534,9 +565,12 @@ impl App {
             None
         };
         let menu = &mut self.suggestions;
-        let same = menu.token == token && menu.revision.is_some() == revision.is_some();
+        let same = menu.list == list
+            && menu.token == token
+            && menu.revision.is_some() == revision.is_some();
         let mention = token
             .as_ref()
+            .filter(|_| list.is_none())
             .and_then(|(_, query)| query.strip_prefix('@'));
         let latest = mention
             .and(room)
@@ -557,6 +591,7 @@ impl App {
         };
         menu.dismissed = false;
         menu.revision = revision;
+        menu.list = list;
         menu.last_author_seq = latest;
         menu.people = match (mention, room) {
             (Some(query), Some(r)) => {
@@ -564,11 +599,11 @@ impl App {
             }
             _ => Vec::new(),
         };
-        menu.ids = match (&token, revision, catalog) {
+        menu.ids = match (&token, list, revision, catalog) {
             _ if mention.is_some() => Vec::new(),
-            (Some((_, query)), None, _) if query.starts_with('/') => commands::matches(query),
-            (Some((_, query)), Some(_), Some(catalog)) => emote_matches(catalog, query),
-            (Some((_, query)), None, _) => {
+            (Some((_, query)), Some(kind), _, _) => kind.matches(query),
+            (Some((_, query)), None, Some(_), Some(catalog)) => emote_matches(catalog, query),
+            (Some((_, query)), None, None, _) => {
                 let mut ids = grid::emoji_matches(query);
                 ids.truncate(12);
                 ids
@@ -602,10 +637,7 @@ impl App {
                     .get(menu.selected)
                     .map(|p| p.mention.as_str())
                     .or_else(|| entry.map(|e| e.name.as_str()))
-                    .or_else(|| {
-                        menu.commands()
-                            .then(|| commands::COMMANDS[menu.ids[menu.selected]].0)
-                    })
+                    .or_else(|| menu.list.map(|kind| kind.rows()[menu.ids[menu.selected]].0))
                 else {
                     return false;
                 };
@@ -624,6 +656,7 @@ impl App {
                         self.library.used(entry);
                     }
                     *menu = Default::default();
+                    self.refresh_suggestions();
                 }
             }
             _ => return false,
@@ -676,8 +709,12 @@ impl App {
         }
         round(dc, 8, top, width, height, 10, 0x191a20, 0x42434d);
         SelectObject(dc, self.small);
-        let header = if menu.commands() {
-            "Commands".into()
+        let header = if let Some(list) = menu.list {
+            match list {
+                commands::List::Commands => "Commands",
+                commands::List::Duration => "Timeout duration",
+            }
+            .into()
         } else if !menu.people.is_empty() {
             format!("People   {} / {}", menu.selected + 1, menu.len())
         } else if menu.revision.is_some() {
@@ -703,8 +740,8 @@ impl App {
                 rect(dc, 14, y + 6, 3, ROW - 12, ACCENT);
             }
             SelectObject(dc, self.body_font);
-            if menu.commands() {
-                let (command, hint) = commands::COMMANDS[menu.ids[i]];
+            if let Some(list) = menu.list {
+                let (command, hint) = list.rows()[menu.ids[i]];
                 SelectObject(dc, self.small);
                 label(
                     dc,

@@ -164,12 +164,12 @@ Five matching messages within a second can trigger a longer break. A thin blue l
 
 ## Twitch slash commands
 
-Type **/** to browse commands. **Tab** fills in the command. Add arguments, then press **Enter**. Type **@** after the space to choose a recent chatter.
+Type **/** to browse commands. **Tab** fills in the command. For **/ban** and **/timeout**, the recent chatter list opens automatically. Start typing a name with or without **@**, then press **Tab** to insert it. For **/timeout**, choose **10s**, **1m**, **5m** or **10m**, or type a custom duration in seconds or minutes. Press **Enter** to review the moderation action.
 
 | Example | What it does |
 | --- | --- |
 | /me waves | Sends an action message |
-| /timeout @name 30 spam | Times someone out for 30 seconds. Omitting the duration defaults to 600 seconds. |
+| /timeout @name 30s spam | Times someone out for 30 seconds. Omitting the duration defaults to 600 seconds. |
 | /ban @name spam | Bans someone indefinitely. The reason is optional. |
 | /unban @name | Removes a ban or timeout |
 
