@@ -132,6 +132,7 @@ Click the **smiley** in the message field. The picker opens above your draft whi
 
 | To | Action |
 | --- | --- |
+| Complete an emoji in chat | Type a colon and at least two letters, such as `:cry`. Use ↑ or ↓ to choose, then **Tab** or click to insert. **Esc** dismisses suggestions. |
 | Find an emoji | Select **Emoji** on any platform. Browse categories or search by name, shortcode (such as `:sob:`) or pasted emoji. Click or press **Enter** to insert it. **Shift+click** keeps the picker open. |
 | Find an emote | Search for any part of its name in **All**. In a Twitch channel, select **Twitch**, **7TV**, **BTTV** or **FFZ** to narrow the results. |
 | Preview | Hover over an emote to see its image, name and provider. Supported animations play within the memory budget. |

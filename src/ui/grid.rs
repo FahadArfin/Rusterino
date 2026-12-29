@@ -26,6 +26,38 @@ fn aliases(emoji: &str) -> &'static str {
     }
 }
 
+pub(super) fn emoji_matches(query: &str) -> Vec<usize> {
+    let mut matches = Vec::new();
+    for (i, entry) in EMOJI.iter().enumerate() {
+        let Some(emoji) = emojis::get(&entry.name) else {
+            continue;
+        };
+        let name = emoji.name().to_lowercase();
+        let rank =
+            if emoji.as_str() == query || name == query || emoji.shortcodes().any(|s| s == query) {
+                0
+            } else if name
+                .split_whitespace()
+                .any(|word| word == query || word.strip_suffix("ing") == Some(query))
+            {
+                1
+            } else if name.starts_with(query) || emoji.shortcodes().any(|s| s.starts_with(query)) {
+                2
+            } else if query.split_whitespace().all(|term| {
+                name.contains(term)
+                    || emoji.shortcodes().any(|s| s.contains(term))
+                    || aliases(emoji.as_str()).contains(term)
+            }) {
+                3
+            } else {
+                continue;
+            };
+        matches.push((rank, i));
+    }
+    matches.sort_unstable();
+    matches.into_iter().map(|(_, i)| i).collect()
+}
+
 fn category(group: emojis::Group) -> &'static str {
     use emojis::Group::*;
     match group {
@@ -107,32 +139,7 @@ impl Grid {
     fn emoji(&mut self, library: &Library, query: &str, cols: usize) {
         let query = query.trim().trim_matches(':').to_lowercase();
         if !query.is_empty() {
-            let mut matches = Vec::new();
-            for (i, entry) in EMOJI.iter().enumerate() {
-                let Some(emoji) = emojis::get(&entry.name) else {
-                    continue;
-                };
-                let name = emoji.name().to_lowercase();
-                let rank = if emoji.as_str() == query
-                    || name == query
-                    || emoji.shortcodes().any(|s| s == query)
-                {
-                    0
-                } else if name.starts_with(&query) {
-                    1
-                } else if query.split_whitespace().all(|term| {
-                    name.contains(term)
-                        || emoji.shortcodes().any(|s| s.contains(term))
-                        || aliases(emoji.as_str()).contains(term)
-                }) {
-                    2
-                } else {
-                    continue;
-                };
-                matches.push((rank, i));
-            }
-            matches.sort_unstable();
-            let ids: Vec<_> = matches.into_iter().map(|(_, i)| i).collect();
+            let ids = emoji_matches(&query);
             self.cells(&ids, cols);
             return;
         }

@@ -293,3 +293,217 @@ mod tests {
         }
     }
 }
+
+#[derive(Default)]
+pub(super) struct Suggestions {
+    token: Option<(Bytes<usize>, String)>,
+    ids: Vec<usize>,
+    selected: usize,
+}
+
+fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+    if !caret.is_empty() || text[caret.end..].starts_with(|c: char| !c.is_whitespace()) {
+        return None;
+    }
+    let word = text[..caret.start].rsplit(char::is_whitespace).next()?;
+    let query = word
+        .strip_prefix(':')?
+        .strip_suffix(':')
+        .unwrap_or(&word[1..]);
+    if !(2..=64).contains(&query.len())
+        || !query
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
+    {
+        return None;
+    }
+    Some((
+        caret.start - word.len()..caret.start,
+        query.to_ascii_lowercase(),
+    ))
+}
+
+const ROW: i32 = 36;
+impl Suggestions {
+    pub(super) fn visible(&self) -> bool {
+        !self.ids.is_empty()
+    }
+
+    fn layout(&self, w: i32, h: i32) -> (i32, i32, i32, usize, usize) {
+        let count = self
+            .ids
+            .len()
+            .min(5)
+            .min(((h - COMPOSER_HEIGHT - chrome::HEIGHT - 48) / ROW).max(0) as usize);
+        let first = (self.selected + 1).saturating_sub(count);
+        let height = count as i32 * ROW + 40;
+        (
+            (w - 16).min(470),
+            h - COMPOSER_HEIGHT - 6 - height,
+            height,
+            first,
+            count,
+        )
+    }
+}
+
+impl App {
+    pub(super) unsafe fn can_suggest(&self) -> bool {
+        (self.testing || GetFocus() == self.input)
+            && !self.joining
+            && !self.panel.open
+            && !self.picker.open
+            && self.card.is_none()
+    }
+
+    pub(super) unsafe fn refresh_suggestions(&mut self) -> bool {
+        let token = if self.can_suggest() && GetWindowTextLengthW(self.input) >= 3 {
+            let text = read(self.input);
+            selection(self.input, &text).and_then(|caret| shortcode(&text, caret))
+        } else {
+            None
+        };
+        let menu = &mut self.suggestions;
+        if menu.token == token {
+            return false;
+        }
+        let visible = menu.visible();
+        menu.selected = 0;
+        menu.ids.clear();
+        if let Some((_, query)) = &token {
+            menu.ids = grid::emoji_matches(query);
+            menu.ids.truncate(12);
+        }
+        menu.token = token;
+        visible || menu.visible()
+    }
+
+    pub(super) unsafe fn suggestion_key(&mut self, k: u32) -> bool {
+        if self.refresh_suggestions() {
+            self.update();
+        }
+        let menu = &mut self.suggestions;
+        let n = menu.ids.len();
+        if n == 0 {
+            return false;
+        }
+        match k {
+            38 => menu.selected = (menu.selected + n - 1) % n,
+            40 => menu.selected = (menu.selected + 1) % n,
+            27 => menu.ids.clear(), // Keep the token so a timer cannot reopen it.
+            9 => {
+                let entry = &grid::EMOJI[menu.ids[menu.selected]];
+                let text = read(self.input);
+                let range = &menu.token.as_ref().unwrap().0;
+                if Edit::new(&text, range, &entry.name)
+                    .is_some_and(|edit| edit.apply(self.input, &text, range))
+                {
+                    self.completion = Default::default();
+                    self.history.reset();
+                    self.library.used(entry);
+                    *menu = Default::default();
+                }
+            }
+            _ => return false,
+        }
+        self.update();
+        true
+    }
+
+    pub(super) unsafe fn suggestion_click(&mut self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        if !self.suggestions.visible() || !self.can_suggest() {
+            return false;
+        }
+        let (width, top, height, first, count) = self.suggestions.layout(w, h);
+        if !(8..8 + width).contains(&x) || !(top..top + height).contains(&y) {
+            self.suggestions.ids.clear();
+            self.update();
+            return false;
+        }
+        let offset = y - top - 34;
+        if (0..count as i32 * ROW).contains(&offset) && !self.refresh_suggestions() {
+            self.suggestions.selected = first + (offset / ROW) as usize;
+            self.suggestion_key(9);
+        }
+        true
+    }
+
+    pub(super) unsafe fn draw_suggestions(&mut self, dc: HDC, w: i32, h: i32) {
+        let menu = &self.suggestions;
+        if !menu.visible() {
+            return;
+        }
+        let (width, top, height, first, count) = menu.layout(w, h);
+        if count == 0 {
+            return;
+        }
+        round(dc, 8, top, width, height, 10, 0x191a20, 0x42434d);
+        SelectObject(dc, self.small);
+        label(dc, 22, top, 70, 34, "Emoji", WHITE, false);
+        label(
+            dc,
+            8 + width - 213,
+            top,
+            205,
+            34,
+            "↑ ↓  Choose     Tab  Insert",
+            MUTED,
+            true,
+        );
+        for i in first..first + count {
+            let y = top + 34 + (i - first) as i32 * ROW;
+            let name = &grid::EMOJI[menu.ids[i]].name;
+            let Some(e) = emojis::get(name) else { continue };
+            if i == menu.selected {
+                round(dc, 14, y, width - 12, ROW, 6, 0x303139, 0x303139);
+                rect(dc, 14, y + 6, 3, ROW - 12, ACCENT);
+            }
+            SelectObject(dc, self.body_font);
+            if !self.emoji.draw(dc, name, 24, y + 5, 26) {
+                label(dc, 22, y, 30, ROW, name, WHITE, true);
+            }
+            if let Some(code) = e.shortcodes().next() {
+                let split = (width / 2).min(212);
+                label(
+                    dc,
+                    62,
+                    y,
+                    split - 66,
+                    ROW,
+                    &format!(":{code}:"),
+                    WHITE,
+                    false,
+                );
+                label(
+                    dc,
+                    split + 6,
+                    y,
+                    width - split - 12,
+                    ROW,
+                    e.name(),
+                    MUTED,
+                    false,
+                );
+            } else {
+                label(dc, 62, y, width - 68, ROW, e.name(), WHITE, false);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_complete_standalone_shortcodes() {
+    for text in [
+        "https://example",
+        "12:30",
+        ":c",
+        "hey:cry",
+        ":cry!",
+        "::cry",
+    ] {
+        assert!(shortcode(text, text.len()..text.len()).is_none());
+    }
+    assert!(shortcode(":cry", 1..4).is_none());
+    assert!(shortcode(":crying", 4..4).is_none());
+    assert_eq!(shortcode("hey :CRY:", 9..9), Some((4..9, "cry".into())));
+}

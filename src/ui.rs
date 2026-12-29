@@ -533,6 +533,7 @@ struct App {
     last: Instant,
     search: HWND,
     picker: picker::Picker,
+    suggestions: completion::Suggestions,
     completion: completion::Completion,
     library: crate::library::Library,
     joining: bool,
@@ -583,6 +584,7 @@ impl App {
         self.card = None;
         self.thread = None;
         self.hover_since = None;
+        self.suggestions = Default::default();
         self.completion = Default::default();
         self.link_to = None;
         self.joining = false;
@@ -1011,6 +1013,7 @@ impl App {
         if let Some(room) = self.rooms.get_mut(self.active) {
             dirty |= room.pace(self.pacing.mode, hovering, now);
         }
+        dirty |= self.refresh_suggestions();
         if now >= self.next_preview {
             self.refresh_preview(now)
         }
@@ -1643,8 +1646,11 @@ impl App {
 
         if self.picker.open {
             self.draw_picker(dc, w, h);
+        } else if self.can_suggest() {
+            self.draw_suggestions(dc, w, h);
         }
         if let Some((bx, by, size, title)) = badge_hint
+            && !self.suggestions.visible()
             && self.card.is_none()
             && !self.picker.open
         {
@@ -1696,6 +1702,9 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
         let (w, h) = (r.right, r.bottom);
+        if self.suggestion_click(x, y, w, h) {
+            return;
+        }
         if y < chrome::HEIGHT {
             match chrome::click(self.hw, x, y, self.release.is_some()) {
                 1 => {
@@ -2049,6 +2058,9 @@ impl App {
                 return self.picker_key(k);
             }
         }
+        if !ctrl && !shift && matches!(k, 9 | 27 | 38 | 40) && self.suggestion_key(k) {
+            return true;
+        }
         if self.joining && k == 27 {
             self.cancel_join();
             return true;
@@ -2365,6 +2377,7 @@ pub unsafe fn run() {
         } else {
             crate::library::Library::load()
         },
+        suggestions: Default::default(),
         completion: Default::default(),
         testing,
         animating: false,

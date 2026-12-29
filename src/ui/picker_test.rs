@@ -121,6 +121,26 @@ pub(super) unsafe fn check(a: &mut App) {
     assert!(a.picker_key(13));
     assert_eq!(read(input), "a 😭 😂 b");
     assert_eq!(a.library.recent(&grid::EMOJI).len(), 2);
-    set(input, "unmatched");
     a.close_picker();
+    set(input, "😄 :cry tail");
+    SendMessageW(input, 0xb1, 7, 7);
+    assert!(a.refresh_suggestions());
+    assert!(a.key_with_modifiers(40, false, false));
+    assert!(a.key_with_modifiers(38, false, false));
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "😄 😢 tail");
+    assert!(!a.suggestions.visible());
+    set(input, ":sob");
+    SendMessageW(input, 0xb1, 4, 4);
+    assert!(a.key_with_modifiers(27, false, false));
+    assert!(!a.refresh_suggestions());
+    assert!(!a.suggestions.visible());
+    assert_eq!(read(input), ":sob");
+    set(input, ":cry");
+    SendMessageW(input, 0xb1, 4, 4);
+    assert!(a.refresh_suggestions());
+    assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 6 - 6 - 4 * 36 + 10, 640, 640));
+    assert_eq!(read(input), "😭 ");
+    set(input, "unmatched");
+    a.refresh_suggestions();
 }
