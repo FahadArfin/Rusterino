@@ -492,7 +492,6 @@ struct App {
     account_rx: Receiver<Account>,
     pending: bool,
     notice: String,
-    status_notice: bool,
     last: Instant,
     search: HWND,
     picker: picker::Picker,
@@ -513,7 +512,6 @@ impl App {
         InvalidateRect(self.hw, null(), 0);
     }
     unsafe fn say(&mut self, t: &str) {
-        self.status_notice = false;
         self.notice = t.into();
         self.last = Instant::now();
         self.update()
@@ -1013,6 +1011,7 @@ impl App {
         );
         if self.panel.open {
             self.paint_panel(dc, w, h);
+            self.update_hint(dc, w, 94);
             BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
             SelectObject(dc, prev);
             DeleteObject(bmp);
@@ -1514,6 +1513,7 @@ impl App {
             tabs::details(dc, w, &self.rooms, self.active)
         }
         self.cache.dispatch();
+        self.update_hint(dc, w, chat_top);
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, prev);
         DeleteObject(bmp);
@@ -1534,7 +1534,6 @@ impl App {
                     self.select(n - 1)
                 }
             }
-            tabs::Action::Status => self.toggle_status(),
             _ => {}
         }
     }
@@ -1655,27 +1654,6 @@ impl App {
             self.update();
         }
     }
-    unsafe fn toggle_status(&mut self) {
-        if self.status_notice && !self.notice.is_empty() {
-            self.notice.clear();
-            self.status_notice = false;
-            self.update();
-            return;
-        }
-        if let Some(r) = self.rooms.get(self.active) {
-            self.say(&format!(
-                "{}   •   {} viewers   •   {} chatters (5 min)   •   {} emotes",
-                r.status,
-                r.metrics
-                    .viewers
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "–".into()),
-                r.metrics.chatters,
-                r.catalog.items.len()
-            ));
-            self.status_notice = true;
-        }
-    }
     unsafe fn start_join(&mut self) {
         self.card = None;
         self.close_picker();
@@ -1696,9 +1674,7 @@ impl App {
     unsafe fn secondary(&mut self, x: i32, y: i32, middle: bool) {
         if y < chrome::HEIGHT && !self.joining {
             let action = tabs::hit(self.width(), &self.rooms, self.active, x);
-            if !middle && action == tabs::Action::Status {
-                self.pacing_menu(x, y);
-            } else if let tabs::Action::Select(i) = action {
+            if let tabs::Action::Select(i) = action {
                 if middle {
                     self.close(i)
                 } else {
@@ -2168,7 +2144,6 @@ pub unsafe fn run() {
         account_rx,
         pending: false,
         notice: String::new(),
-        status_notice: false,
         last: Instant::now(),
         picker: Default::default(),
         search,
@@ -2296,19 +2271,6 @@ pub unsafe fn run() {
                     demo.tick(false);
                     a.rooms.push(demo);
                     a.select(0);
-                    let signal_x = chrome::tabs_end(bounds.right) - 18;
-                    a.click(signal_x, 20);
-                    assert!(a.status_notice && !a.notice.is_empty());
-                    a.rooms[0].metrics.chatters = 12;
-                    a.click(signal_x, 20);
-                    assert!(a.notice.is_empty());
-                    a.click(signal_x, 20);
-                    assert!(a.notice.contains("12 chatters"));
-                    a.say("Other notice");
-                    a.click(signal_x, 20);
-                    assert!(a.status_notice);
-                    a.click(signal_x, 20);
-                    assert!(a.notice.is_empty());
                     a.zoom(27);
                     // Updater probes run without showing a second window. Hidden
                     // windows do not receive a paint event from UpdateWindow.

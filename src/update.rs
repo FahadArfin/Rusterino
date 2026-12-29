@@ -15,9 +15,40 @@ pub fn build() -> u64 {
 #[derive(Clone)]
 pub struct Release {
     pub number: u64,
+    pub notes: String,
     url: String,
     hash: String,
 }
+fn summary(body: &str) -> String {
+    let lines = body
+        .lines()
+        .skip_while(|line| line.trim() != "## What's new")
+        .skip(1);
+    let mut notes = String::new();
+    for item in lines.map(str::trim).filter(|line| !line.is_empty()).take(3) {
+        let Some(title) = item.strip_prefix("- ") else {
+            break;
+        };
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            continue;
+        }
+        if !notes.is_empty() {
+            notes.push('\n');
+        }
+        notes.push_str("• ");
+        notes.extend(title.chars().take(120));
+        if title.chars().nth(120).is_some() {
+            notes.push('…');
+        }
+    }
+    if notes.is_empty() {
+        "No change summary was provided for this release.".into()
+    } else {
+        notes
+    }
+}
+
 fn parse(v: &Value, current: u64) -> Result<Option<Release>> {
     let tag = s(&v["tag_name"]);
     let n = tag
@@ -40,6 +71,7 @@ fn parse(v: &Value, current: u64) -> Result<Option<Release>> {
         .ok_or(FAIL)?;
     Ok(Some(Release {
         number: n,
+        notes: summary(s(&v["body"])),
         url,
         hash: hash.into(),
     }))
@@ -118,7 +150,12 @@ fn replace(
 #[test]
 fn pinned_asset_and_newer_build() {
     let mut v = serde_json::json!({"tag_name":"v0.2.12","assets":[{"name":ASSET,"browser_download_url":format!("{BASE}v0.2.12/{ASSET}"),"digest":format!("sha256:{:x}",Sha256::digest(b"MZtest"))}]});
+    v["body"] =
+        "## What's new\r\n\r\n- Faster startup\r\n- Fix chat tabs\r\n\r\n## Install\n- Download"
+            .into();
     let r = parse(&v, 11).unwrap().unwrap();
+    assert_eq!(r.notes, "• Faster startup\n• Fix chat tabs");
+    assert!(summary("Install Rusterino.exe").starts_with("No change"));
     assert!(verified(b"MZtest", &r.hash));
     assert!(!verified(b"MZbad", &r.hash));
     assert!(parse(&v, 12).unwrap().is_none());

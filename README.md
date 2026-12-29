@@ -79,7 +79,7 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 - Open **Settings → Accounts** from the title bar gear to connect an account. Press **Enter** in the message field to send.
 - Mentions appear in blue. Messages tagging your signed-in handle and Twitch replies to you stay highlighted in blue. Click a message to reveal Reply and Copy. Click the arrow, type your reply and press **Enter** to send. Press **Esc** to cancel without clearing your draft.
 - In combined chat, replying switches the composer to the original platform and restores that platform’s draft. Twitch and Kick use the original message ID when available. YouTube and messages without a supported ID use a plain @mention of the sender. YouTube display names may differ from handles.
-- Hover over the selected tab to see compact counts for the selected platform. The red eye shows viewers when available. The people icon counts distinct accounts seen chatting in the last five minutes, starting when you connect. A red dot means at least one linked stream reported a live viewer count. Counts refresh about once a minute and can be unavailable. Click the signal icon for channel status.
+- Hover over the selected tab to see compact counts for the selected platform. The red eye shows viewers when available. The people icon counts distinct accounts seen chatting in the last five minutes, starting when you connect. A red dot means at least one linked stream reported a live viewer count. Counts refresh about once a minute and can be unavailable.
 - Opening matching Twitch and Kick handles groups them in one tab. Right-click the tab to switch platforms or link another channel, including a YouTube live URL. Check that matching handles belong to the same streamer. You can close a single source from the menu.
 - Sign in to all three platforms to use **Combine chats**. Each message has a platform icon. Enter sends only to the platform shown on the tab. Choose **Show** for another platform and combine again to change the destination. Drafts stay separate.
 
@@ -142,7 +142,7 @@ Selecting or completing an emote never sends the message. Review your draft and 
 
 ## Adaptive chat pausing
 
-Right-click the signal bars or open **Settings → Messages → Adaptive pause**. The setting applies to all tabs and is saved in `%LOCALAPPDATA%\Rusterino\pausing.json`. **Balanced** is the default. Choose **Off** for normal continuous scrolling.
+Open **Settings → Messages → Adaptive pause**. The setting applies to all tabs and is saved in `%LOCALAPPDATA%\Rusterino\pausing.json`. **Balanced** is the default. Choose **Off** for normal continuous scrolling.
 
 | Live messages in the last second | Light | Balanced | Relaxed |
 | --- | ---: | ---: | ---: |
@@ -173,7 +173,7 @@ The app counts the latest live message from each of the last 24 distinct account
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Clear drafts first, then click the **green ↑** beside the settings gear to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Hover over the **green ↑** beside the settings gear to see the available version and what changed. Clear drafts first, then click the arrow to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 

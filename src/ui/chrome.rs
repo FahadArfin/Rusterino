@@ -103,7 +103,9 @@ unsafe fn hover(hwnd: HWND, next: Option<Action>) {
     }
     let mut bounds = RECT::default();
     GetClientRect(hwnd, &mut bounds);
-    bounds.bottom = HEIGHT;
+    if last != Some(Action::Update) && next != Some(Action::Update) {
+        bounds.bottom = HEIGHT;
+    }
     InvalidateRect(hwnd, &bounds, 0);
 }
 
@@ -264,6 +266,64 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     }
 }
 
+impl App {
+    pub(super) unsafe fn update_hint(&self, dc: HDC, w: i32, top: i32) {
+        if HOVER.get() == Some(Action::Update)
+            && !self.downloading
+            && let Some(release) = &self.release
+        {
+            preview(dc, w, top, release.number, &release.notes);
+        }
+    }
+}
+
+unsafe fn preview(dc: HDC, w: i32, top: i32, number: u64, notes: &str) {
+    let width = 344.min(w - 16);
+    let right = (Caption::new(w).update + 54).max(width + 8).min(w - 8);
+    let x = right - width;
+    let y = top + 4;
+    let saved = SaveDC(dc);
+    let body = font(15, false);
+    let heading = font(16, true);
+    SelectObject(dc, body);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut text = wide(notes);
+    let mut bounds = RECT {
+        left: x + 14,
+        right: right - 14,
+        top: y + 40,
+        bottom: y + 40,
+    };
+    let flags = DT_WORDBREAK | DT_NOPREFIX;
+    let height =
+        DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags | DT_CALCRECT).clamp(20, 108);
+    bounds.right = right - 14;
+    bounds.bottom = bounds.top + height;
+    round(dc, x, y, width, height + 54, 10, 0x191a20, 0x3e4049);
+    SetTextColor(dc, rgb(0xe2e3e9));
+    DrawTextW(
+        dc,
+        text.as_mut_ptr(),
+        -1,
+        &mut bounds,
+        flags | DT_END_ELLIPSIS,
+    );
+    SelectObject(dc, heading);
+    label(
+        dc,
+        x + 14,
+        y + 7,
+        width - 28,
+        26,
+        &format!("What’s new in v0.2.{number}"),
+        0x73e5a0,
+        false,
+    );
+    RestoreDC(dc, saved);
+    DeleteObject(body);
+    DeleteObject(heading);
+}
+
 pub(super) unsafe fn click(hwnd: HWND, x: i32, y: i32, update: bool) -> u8 {
     let cmd = match action_at(hwnd, x, y, update) {
         Some(Action::Settings) => return 1,
@@ -342,7 +402,7 @@ pub(super) unsafe fn check_tab_hits(hwnd: HWND, width: i32) {
     assert_eq!(hit(hwnd, 70, 20), HTCLIENT);
     assert_eq!(hit(hwnd, 170, 20), HTCLIENT);
     assert_eq!(hit(hwnd, 230, 20), HTCAPTION);
-    assert_eq!(hit(hwnd, tabs_end(width) - 18, 20), HTCLIENT);
+    assert_eq!(hit(hwnd, tabs_end(width) - 18, 20), HTCAPTION);
     assert_eq!(hit(hwnd, width - 126, 20), HTCLIENT);
     assert_eq!(hit(hwnd, width - 48, 20), HTCLIENT);
     assert_eq!(hit(hwnd, width - 16, 20), HTCLIENT);
@@ -446,6 +506,31 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_preview_fits_the_narrow_header() {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let bitmap = CreateBitmap(480, 240, 1, 32, null());
+            let old = SelectObject(dc, bitmap);
+            rect(dc, 0, 0, 480, 240, BG);
+            HOVER.set(Some(Action::Update));
+            paint(dc, 480, false, true, false);
+            preview(
+                dc,
+                480,
+                44,
+                52,
+                "• Preview updates by hovering over the green arrow and remove the signal bars",
+            );
+            assert_eq!(GetPixel(dc, 16, 60), rgb(0x191a20));
+            assert_eq!(GetPixel(dc, 420, 60), rgb(BG));
+            assert_eq!(GetPixel(dc, 16, 220), rgb(BG));
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn reveal_controls_without_moving_settings_or_close() {
         unsafe {

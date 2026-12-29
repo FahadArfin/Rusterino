@@ -5,7 +5,6 @@ pub(super) enum Action {
     Select(usize),
     Add,
     More,
-    Status,
     None,
 }
 
@@ -39,10 +38,9 @@ fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, 
         return;
     }
     let active = active.min(names.len() - 1);
-    let status = chrome::tabs_end(w) - BUTTON;
-    let mut budget = status - LEFT - BUTTON - 2 * GAP;
+    let mut budget = chrome::tabs_end(w) - LEFT - BUTTON - 2 * GAP;
     // Preserve a usable drag gap even when many channels are open.
-    budget -= (budget - ACTIVE_MIN - BUTTON - GAP).clamp(0, 36);
+    budget -= (budget - ACTIVE_MIN - BUTTON - GAP).clamp(0, 24);
     let capacity = |space: i32| 1 + ((space - ACTIVE_MIN).max(0) / (OTHER_MIN + GAP)) as usize;
     let overflow = capacity(budget) < names.len();
     if overflow {
@@ -74,7 +72,6 @@ fn layout(w: i32, names: &[usize], active: usize, mut place: impl FnMut(Action, 
         x += BUTTON + GAP;
     }
     place(Action::Add, x, BUTTON);
-    place(Action::Status, status, BUTTON);
 }
 
 fn strip(w: i32, rooms: &[Room], active: usize, place: impl FnMut(Action, i32, i32)) {
@@ -225,15 +222,6 @@ pub(super) unsafe fn paint(
                     }
                 }
             }
-            Action::Status => {
-                let connected = rooms.get(active).is_some_and(|r| {
-                    r.status.starts_with("Connected") || r.status.starts_with("Recent")
-                });
-                glyph::signal(dc, cx, CY, 10, if connected { 0xbcb9b8 } else { 0x747275 });
-                if !connected {
-                    rect(dc, cx - 9, CY + 11, 18, 2, 0xff8952)
-                }
-            }
             Action::None => {}
         }
     });
@@ -276,9 +264,9 @@ mod tests {
             }
             chrome::paint(dc, 480, false, true, false);
             paint(dc, 480, &rooms, 1, small, Action::None);
-            assert!(client_hit(chrome::tabs_end(480) - 18, CY));
+            assert!(!client_hit(chrome::tabs_end(480) - 18, CY));
             assert!(!client_hit(chrome::tabs_end(480) + 10, CY));
-            assert!(!client_hit(223, CY));
+            assert_eq!(hit(480, &rooms, 1, 223), Action::Select(1));
             SelectObject(dc, old);
             DeleteObject(small);
             DeleteObject(bitmap);
@@ -297,7 +285,6 @@ mod tests {
                 (Action::Select(1), 146, 132),
                 (Action::Select(2), 286, 96),
                 (Action::Add, 390, 36),
-                (Action::Status, 542, 36),
             ]
         );
     }
@@ -314,7 +301,7 @@ mod tests {
                         &[3, 7, 3, 44, 1, 12, 16, 20][..count],
                         active,
                         |a, x, width| {
-                            assert!(x >= edge && width > 0 && x + width <= w);
+                            assert!(x >= edge && width > 0 && x + width <= chrome::tabs_end(w));
                             if a == Action::Select(active) {
                                 assert!(width >= ACTIVE_MIN);
                             }
@@ -323,7 +310,6 @@ mod tests {
                         },
                     );
                     assert!(actions.contains(&Action::Add));
-                    assert_eq!(actions.contains(&Action::Status), count > 0);
                     assert_eq!(actions.contains(&Action::Select(active)), count > 0);
                     let shown = actions
                         .iter()

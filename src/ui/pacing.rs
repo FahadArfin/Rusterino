@@ -145,28 +145,6 @@ impl Room {
 }
 
 impl App {
-    pub(super) unsafe fn pacing_menu(&mut self, x: i32, y: i32) {
-        let mut items = Vec::new();
-        for (mode, detail) in MODES.into_iter().zip([
-            "Continuous scrolling",
-            "Up to 1 second",
-            "Up to 2 seconds",
-            "Up to 2.5 seconds",
-        ]) {
-            let mark = if mode == self.pacing.mode { "✓ " } else { "" };
-            items.push(format!("{mark}{mode:?}   •   {detail}"));
-        }
-        items.push(format!(
-            "{}Pause on hover",
-            if self.pacing.hover { "✓ " } else { "" }
-        ));
-        match self.menu(&items, x, y) {
-            n @ 1..=4 => self.pacing.mode = MODES[n - 1],
-            5 => self.pacing.hover = !self.pacing.hover,
-            _ => return,
-        }
-        self.apply_pacing();
-    }
     pub(super) unsafe fn apply_pacing(&mut self) -> bool {
         self.hover_since = None;
         if let Some(room) = self.rooms.get_mut(self.active)
