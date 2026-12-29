@@ -298,6 +298,8 @@ mod tests {
 pub(super) struct Suggestions {
     token: Option<(Bytes<usize>, String)>,
     ids: Vec<usize>,
+    people: Vec<Person>,
+    last_author_seq: Option<u64>,
     selected: usize,
     revision: Option<u64>,
     dismissed: bool,
@@ -308,6 +310,82 @@ fn current_word(text: &str, caret: Bytes<usize>) -> Option<&str> {
         return None;
     }
     text[..caret.start].rsplit(char::is_whitespace).next()
+}
+
+struct Person {
+    mention: String,
+    color: u32,
+    detail: String,
+}
+
+fn handle_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·')
+}
+
+fn mention_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+    let word = current_word(text, caret.clone())?;
+    let query = word.strip_prefix('@')?;
+    (query.len() <= 256 && query.chars().all(handle_char))
+        .then(|| (caret.start - word.len()..caret.start, word.to_lowercase()))
+}
+
+// Snapshot the current send channel's buffered authors while choosing. Reordering
+// on every new chat message would move the target under the cursor.
+fn people<'a>(lines: impl Iterator<Item = &'a Line>, query: &str) -> Vec<Person> {
+    let mut seen = HashSet::new();
+    let mut matches = Vec::new();
+    for line in lines {
+        if line.local_echo || line.name.is_empty() {
+            continue;
+        }
+        let display = line.name.trim_start_matches('@');
+        let login = line.sender_login.trim_start_matches('@');
+        let handle = if login.is_empty() || display.eq_ignore_ascii_case(login) {
+            display
+        } else {
+            login
+        };
+        if handle.is_empty() || handle.len() > 256 || !handle.chars().all(handle_char) {
+            continue;
+        }
+        let key = handle.to_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let alias = if display != handle {
+            display.to_lowercase()
+        } else {
+            String::new()
+        };
+        let rank = if query.is_empty() || key == query || alias == query {
+            0
+        } else if key.starts_with(query) || alias.starts_with(query) {
+            1
+        } else if key.contains(query) || alias.contains(query) {
+            2
+        } else {
+            continue;
+        };
+        let detail = if display != handle {
+            display
+        } else if line.moderator {
+            "Moderator"
+        } else if line.subscriber {
+            "Subscriber"
+        } else {
+            ""
+        };
+        matches.push((
+            rank,
+            Person {
+                mention: format!("@{handle}"),
+                color: replies::name_color(line),
+                detail: detail.into(),
+            },
+        ));
+    }
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, person)| person).collect()
 }
 
 fn emote_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
@@ -372,16 +450,20 @@ impl Suggestions {
     }
     fn dismiss(&mut self) {
         self.ids.clear();
+        self.people.clear();
         self.dismissed = true;
     }
 
     pub(super) fn visible(&self) -> bool {
-        !self.ids.is_empty()
+        self.len() != 0
+    }
+
+    fn len(&self) -> usize {
+        self.ids.len() + self.people.len()
     }
 
     fn layout(&self, w: i32, h: i32) -> (i32, i32, i32, usize, usize) {
         let count = self
-            .ids
             .len()
             .min(5)
             .min(((h - COMPOSER_HEIGHT - chrome::HEIGHT - 48) / ROW).max(0) as usize);
@@ -407,23 +489,37 @@ impl App {
     }
 
     pub(super) unsafe fn refresh_suggestions(&mut self) -> bool {
-        let catalog = self.rooms.get(self.active).map(|room| &room.catalog);
+        let room = self.rooms.get(self.active);
+        let catalog = room.map(|room| &room.catalog);
         let mut revision = None;
-        let token = if self.can_suggest() && GetWindowTextLengthW(self.input) >= 3 {
+        let token = if self.can_suggest() && GetWindowTextLengthW(self.input) > 0 {
             let text = read(self.input);
             selection(self.input, &text).and_then(|caret| {
-                shortcode(&text, caret.clone()).or_else(|| {
-                    let word = emote_word(&text, caret)?;
-                    revision = Some(catalog?.revision);
-                    Some(word)
-                })
+                mention_word(&text, caret.clone())
+                    .or_else(|| shortcode(&text, caret.clone()))
+                    .or_else(|| {
+                        let word = emote_word(&text, caret)?;
+                        revision = Some(catalog?.revision);
+                        Some(word)
+                    })
             })
         } else {
             None
         };
         let menu = &mut self.suggestions;
         let same = menu.token == token && menu.revision.is_some() == revision.is_some();
-        if same && (menu.revision == revision || menu.dismissed) {
+        let mention = token
+            .as_ref()
+            .and_then(|(_, query)| query.strip_prefix('@'));
+        let latest = mention
+            .and(room)
+            .and_then(|r| r.held.back().or_else(|| r.lines.back()))
+            .map(|line| line.seq);
+        if same
+            && (menu.dismissed
+                || (menu.revision == revision
+                    && (menu.visible() || menu.last_author_seq == latest)))
+        {
             return false;
         }
         let visible = menu.visible();
@@ -434,7 +530,15 @@ impl App {
         };
         menu.dismissed = false;
         menu.revision = revision;
+        menu.last_author_seq = latest;
+        menu.people = match (mention, room) {
+            (Some(query), Some(r)) => {
+                people(r.held.iter().rev().chain(r.lines.iter().rev()), query)
+            }
+            _ => Vec::new(),
+        };
         menu.ids = match (&token, revision, catalog) {
+            _ if mention.is_some() => Vec::new(),
             (Some((_, query)), Some(_), Some(catalog)) => emote_matches(catalog, query),
             (Some((_, query)), None, _) => {
                 let mut ids = grid::emoji_matches(query);
@@ -455,7 +559,7 @@ impl App {
             self.update();
         }
         let menu = &mut self.suggestions;
-        let n = menu.ids.len();
+        let n = menu.len();
         if n == 0 {
             return false;
         }
@@ -464,12 +568,18 @@ impl App {
             40 => menu.selected = (menu.selected + 1) % n,
             27 => menu.dismiss(), // Keep the token so a timer cannot reopen it.
             9 => {
-                let Some(entry) = menu.entry(self.rooms.get(self.active), menu.selected) else {
+                let entry = menu.entry(self.rooms.get(self.active), menu.selected);
+                let Some(name) = menu
+                    .people
+                    .get(menu.selected)
+                    .map(|p| &p.mention)
+                    .or_else(|| entry.map(|e| &e.name))
+                else {
                     return false;
                 };
                 let text = read(self.input);
                 let (range, query) = menu.token.as_ref().unwrap();
-                if let Some(edit) = Edit::new(&text, range, &entry.name)
+                if let Some(edit) = Edit::new(&text, range, name)
                     && edit.apply(self.input, &text, range)
                 {
                     self.completion.last = if menu.revision.is_some() {
@@ -478,7 +588,9 @@ impl App {
                         None
                     };
                     self.history.reset();
-                    self.library.used(entry);
+                    if let Some(entry) = entry {
+                        self.library.used(entry);
+                    }
                     *menu = Default::default();
                 }
             }
@@ -532,7 +644,9 @@ impl App {
         }
         round(dc, 8, top, width, height, 10, 0x191a20, 0x42434d);
         SelectObject(dc, self.small);
-        let header = if menu.revision.is_some() {
+        let header = if !menu.people.is_empty() {
+            format!("People   {} / {}", menu.selected + 1, menu.len())
+        } else if menu.revision.is_some() {
             format!("Emotes   {} / {}", menu.selected + 1, menu.ids.len())
         } else {
             "Emoji".into()
@@ -550,15 +664,48 @@ impl App {
         );
         for i in first..first + count {
             let y = top + 34 + (i - first) as i32 * ROW;
-            let Some(entry) = menu.entry(self.rooms.get(self.active), i) else {
-                continue;
-            };
-            let name = &entry.name;
             if i == menu.selected {
                 round(dc, 14, y, width - 12, ROW, 6, 0x303139, 0x303139);
                 rect(dc, 14, y + 6, 3, ROW - 12, ACCENT);
             }
             SelectObject(dc, self.body_font);
+            if let Some(person) = menu.people.get(i) {
+                glyph::user(dc, 37, y + ROW / 2, 10, person.color);
+                let split = if person.detail.is_empty() {
+                    width
+                } else {
+                    width * 3 / 5
+                };
+                SelectObject(dc, self.small);
+                label(
+                    dc,
+                    58,
+                    y,
+                    split - 62,
+                    ROW,
+                    &person.mention,
+                    person.color,
+                    false,
+                );
+                if !person.detail.is_empty() {
+                    SelectObject(dc, self.body_font);
+                    label(
+                        dc,
+                        split,
+                        y,
+                        width - split - 12,
+                        ROW,
+                        &person.detail,
+                        MUTED,
+                        false,
+                    );
+                }
+                continue;
+            }
+            let Some(entry) = menu.entry(self.rooms.get(self.active), i) else {
+                continue;
+            };
+            let name = &entry.name;
             picker::image(
                 dc,
                 &mut self.cache,
@@ -658,4 +805,55 @@ fn emote_suggestions_rank_and_deduplicate_without_capping_results() {
     for text in ["pe", "@pepe", "https://pepe", ":cry", "/pepe"] {
         assert!(emote_word(text, text.len()..text.len()).is_none());
     }
+}
+
+#[test]
+fn mention_candidates_are_unique_and_ranked_by_match_then_recency() {
+    let lines = [
+        Line::note("system"),
+        Line::outgoing_echo("self", "local".into()),
+        Line {
+            name: "WideBlue".into(),
+            ..Default::default()
+        },
+        Line {
+            name: "BlueJay".into(),
+            ..Default::default()
+        },
+        Line {
+            name: "bluejay".into(),
+            ..Default::default()
+        },
+        Line {
+            name: "青空".into(),
+            sender_login: "blue".into(),
+            ..Default::default()
+        },
+        Line {
+            name: "@BlueSky".into(),
+            ..Default::default()
+        },
+        Line {
+            name: "Invalid handle".into(),
+            ..Default::default()
+        },
+    ];
+    let names = |query| {
+        people(lines.iter(), query)
+            .into_iter()
+            .map(|p| p.mention)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(""), ["@WideBlue", "@BlueJay", "@blue", "@BlueSky"]);
+    assert_eq!(
+        names("blue"),
+        ["@blue", "@BlueJay", "@BlueSky", "@WideBlue"]
+    );
+    assert_eq!(names("青"), ["@blue"]);
+    assert_eq!(mention_word("hi @", 4..4), Some((3..4, "@".to_owned())));
+    for text in ["email@blue", "@@", "@bad!", "https://site/@blue"] {
+        assert!(mention_word(text, text.len()..text.len()).is_none());
+    }
+    assert!(mention_word("@blue", 2..2).is_none());
+    assert!(mention_word("@blue", 0..5).is_none());
 }

@@ -171,6 +171,52 @@ pub(super) unsafe fn check(a: &mut App) {
         .extend(vec![entry("pepeHappy", Provider::Seven, true)]);
     assert!(!a.refresh_suggestions());
     assert!(!a.suggestions.visible());
+    let old_lines = std::mem::take(&mut a.rooms[0].lines);
+    let old_held = std::mem::take(&mut a.rooms[0].held);
+    for (i, name) in [
+        "River",
+        "CloudNine",
+        "PixelPete",
+        "SunnySide",
+        "Nova",
+        "Luna",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.rooms[0].lines.push_back(Line {
+            name: name.into(),
+            sender_login: name.to_lowercase(),
+            seq: i as u64 + 1,
+            moderator: i == 5,
+            subscriber: i == 3,
+            ..Default::default()
+        });
+    }
+    set(input, "@");
+    SendMessageW(input, 0xb1, 1, 1);
+    assert!(a.refresh_suggestions());
+    assert!(a.key_with_modifiers(40, false, false));
+    a.rooms[0].lines.push_back(Line {
+        name: "Guest".into(),
+        seq: 7,
+        ..Default::default()
+    });
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "@Nova ");
+    assert!(!a.suggestions.visible());
+    set(input, "😄 @lU tail");
+    SendMessageW(input, 0xb1, 6, 6);
+    assert!(a.refresh_suggestions());
+    assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 24, 640, 640));
+    assert_eq!(read(input), "😄 @Luna tail");
+    set(input, "@ri");
+    SendMessageW(input, 0xb1, 3, 3);
+    assert!(a.key_with_modifiers(27, false, false));
+    assert_eq!(read(input), "@ri");
+    assert!(!a.refresh_suggestions());
+    a.rooms[0].lines = old_lines;
+    a.rooms[0].held = old_held;
     set(input, "unmatched");
     a.refresh_suggestions();
 }

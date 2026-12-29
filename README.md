@@ -138,6 +138,7 @@ Click the **smiley** in the message field. The picker opens above your draft whi
 | Preview | Hover over an emote to see its image, name and provider. Supported animations play within the memory budget. |
 | Insert | Click an emote to place its code at the cursor or replace selected text. **Shift+click** keeps the picker open for more. **Esc** closes it. |
 | Save a favorite | Right-click the emote or click the star in the preview. Repeat to remove it. |
+| Mention someone | Type `@` for recent chatters in the channel you’re sending to. Filter by handle or display name, then use ↑ / ↓ and **Tab**, or click to insert. **Esc** dismisses the list. |
 | Complete an emote | Type three or more characters such as `pepe` to preview matching channel and global emotes. Use ↑ or ↓ to choose, **Tab** or click to insert, and **Esc** to dismiss. **Tab** and **Shift+Tab** cycle through matching prefixes after insertion. |
 
 Selecting or completing an emote never sends the message. Review your draft and press **Enter** when ready. Some channel emotes require a subscription or other permissions even when their artwork is visible. Kick messages send emote names as text. We haven't verified how the official client displays those names after posting.
