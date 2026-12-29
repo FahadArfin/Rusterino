@@ -2116,11 +2116,7 @@ impl App {
                 return self.picker_key(k);
             }
         }
-        if !ctrl
-            && !shift
-            && matches!(k, 37 | 39)
-            && focus == self.input
-            && self.arrow_inline(k == 39)
+        if !ctrl && matches!(k, 37 | 39) && focus == self.input && self.arrow_inline(k == 39, shift)
         {
             return true;
         }

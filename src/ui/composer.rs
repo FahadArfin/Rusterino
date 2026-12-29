@@ -1,12 +1,31 @@
 //! Keep the native EDIT buffer authoritative for undo, copy, drafts and sending.
 use super::*;
 use crate::catalog::Entry;
+use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
+    // EDIT reports sorted endpoints and can lose direction after EM_SETSEL.
+    // Keep the ordered byte positions only for our own Shift+Arrow selections.
+    static SHIFT_RANGE: std::cell::Cell<Option<(usize,usize)>> = const {std::cell::Cell::new(None)};
     static PASTE: std::cell::RefCell<String> = const {std::cell::RefCell::new(String::new())};
 }
 
 pub(super) unsafe fn before(input: HWND, m: u32, w: usize) -> Option<usize> {
+    if matches!(
+        m,
+        WM_LBUTTONDOWN
+            | WM_KEYDOWN
+            | WM_CHAR
+            | WM_SETTEXT
+            | WM_KILLFOCUS
+            | WM_PASTE
+            | WM_CUT
+            | WM_UNDO
+            | 0xb1
+            | 0xc2
+    ) {
+        SHIFT_RANGE.set(None);
+    }
     if m == WM_PASTE
         || (m == WM_CHAR && w == 22)
         || (m == WM_KEYDOWN && w == 45 && GetKeyState(16) < 0)
@@ -61,17 +80,43 @@ fn inline_parts<'a>(
 }
 
 impl App {
-    pub(super) unsafe fn arrow_inline(&mut self, right: bool) -> bool {
+    pub(super) unsafe fn arrow_inline(&mut self, right: bool, shift: bool) -> bool {
         let Some(room) = self.rooms.get(self.active) else {
             return false;
         };
         let text = read(self.input);
-        let Some(caret) = completion::selection(self.input, &text).filter(|s| s.is_empty()) else {
+        let Some(selection) = completion::selection(self.input, &text) else {
             return false;
+        };
+        let tracked = SHIFT_RANGE.get().filter(|&(anchor, active)| {
+            shift && selection.start == anchor.min(active) && selection.end == anchor.max(active)
+        });
+        let (pos, anchor) = if let Some((anchor, active)) = tracked {
+            (active, anchor)
+        } else if !selection.is_empty() {
+            if !shift {
+                return false;
+            }
+            // EM_GETSEL sorts the endpoints. Let EDIT move once to identify
+            // the active end, including after a mouse or keyboard selection.
+            let before = completion::selection_units(self.input);
+            SendMessageW(self.input, WM_KEYDOWN, if right { 39 } else { 37 }, 1);
+            let after = completion::selection_units(self.input);
+            if before == after {
+                return true;
+            }
+            if before.start == after.start {
+                (selection.end, selection.start)
+            } else if before.end == after.end {
+                (selection.start, selection.end)
+            } else {
+                return true;
+            }
+        } else {
+            (selection.start, selection.start)
         };
         // Treat one trailing space as part of the token, just like Backspace.
         // Look at the complete word to avoid matching part of a longer name.
-        let pos = caret.start;
         let edge = if right {
             pos
         } else {
@@ -96,9 +141,37 @@ impl App {
                 target = Some(from);
             }
         });
-        let Some(target) = target else { return false };
+        // Once we have set a directional selection, advance its moving edge
+        // across ordinary text without splitting a Unicode character.
+        if target.is_none() && tracked.is_some() {
+            target = if right {
+                text[pos..].graphemes(true).next().map(|g| pos + g.len())
+            } else {
+                text[..pos]
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map(|(i, _)| i)
+            };
+        }
+        let Some(mut target) = target else {
+            // An existing selection already moved by one native character.
+            return !selection.is_empty();
+        };
+        // Shrinking a selection must stop at its anchor, even when the
+        // original caret was just before the separator or inside the code.
+        if (pos < anchor && target > anchor) || (pos > anchor && target < anchor) {
+            target = anchor;
+        }
         let units = text[..target].encode_utf16().count();
-        SendMessageW(self.input, 0xb1, units, units as isize); // EM_SETSEL
+        let fixed = if shift {
+            text[..anchor].encode_utf16().count()
+        } else {
+            units
+        };
+        SendMessageW(self.input, 0xb1, fixed, units as isize); // EM_SETSEL
+        if shift && anchor != target {
+            SHIFT_RANGE.set(Some((anchor, target)));
+        }
         SendMessageW(self.input, 0xb7, 0, 0); // EM_SCROLLCARET
         self.completion = Default::default();
         if self.refresh_suggestions() {

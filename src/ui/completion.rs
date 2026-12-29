@@ -20,7 +20,7 @@ fn byte_index(text: &str, units: usize) -> Option<usize> {
     (pos == units).then_some(text.len())
 }
 
-pub(super) unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> {
+pub(super) unsafe fn selection_units(input: HWND) -> Bytes<usize> {
     let mut a = 0u32;
     let mut b = 0u32;
     SendMessageW(
@@ -29,7 +29,12 @@ pub(super) unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> 
         &mut a as *mut _ as usize,
         &mut b as *mut _ as isize,
     );
-    Some(byte_index(text, a as usize)?..byte_index(text, b as usize)?)
+    a as usize..b as usize
+}
+
+pub(super) unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> {
+    let range = selection_units(input);
+    Some(byte_index(text, range.start)?..byte_index(text, range.end)?)
 }
 
 // Single-line Win32 EDIT lacks select-all and reliable word deletion.
