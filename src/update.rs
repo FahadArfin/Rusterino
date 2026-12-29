@@ -1,6 +1,7 @@
 use crate::chat::{HTTP, Result, s};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::{fs, io::Write, path::Path, process::Command};
 
 const API: &str = "https://api.github.com/repos/FahadArfin/Rusterino/releases/latest";
@@ -25,7 +26,7 @@ fn summary(body: &str) -> String {
         .skip_while(|line| line.trim() != "## What's new")
         .skip(1);
     let mut notes = String::new();
-    for item in lines.map(str::trim).filter(|line| !line.is_empty()).take(3) {
+    for item in lines.map(str::trim).filter(|line| !line.is_empty()) {
         let Some(title) = item.strip_prefix("- ") else {
             break;
         };
@@ -37,10 +38,7 @@ fn summary(body: &str) -> String {
             notes.push('\n');
         }
         notes.push_str("• ");
-        notes.extend(title.chars().take(120));
-        if title.chars().nth(120).is_some() {
-            notes.push('…');
-        }
+        notes.push_str(&title);
     }
     if notes.is_empty() {
         "No change summary was provided for this release.".into()
@@ -76,6 +74,52 @@ fn parse(v: &Value, current: u64) -> Result<Option<Release>> {
         hash: hash.into(),
     }))
 }
+#[derive(serde::Deserialize)]
+struct Changes {
+    number: u64,
+    titles: Vec<String>,
+}
+
+fn since(history: &[Changes], current: u64, latest: u64) -> Option<String> {
+    let mut notes = String::new();
+    let mut previous = None;
+    for entry in history {
+        if entry.number <= current || entry.number > latest {
+            continue;
+        }
+        if previous.is_some_and(|n| n <= entry.number) || entry.titles.is_empty() {
+            return None;
+        }
+        if previous.is_none() && entry.number != latest {
+            return None;
+        }
+        if previous.is_some() {
+            notes.push_str("\n\n");
+        }
+        write!(notes, "v0.2.{}", entry.number).ok()?;
+        for title in &entry.titles {
+            notes.push_str("\n• ");
+            notes.push_str(&title.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        previous = Some(entry.number);
+    }
+    previous.map(|_| notes)
+}
+
+fn history(current: u64, latest: u64) -> Option<String> {
+    let entries: Vec<Changes> = HTTP
+        .get(format!("{BASE}v0.2.{latest}/changes.json"))
+        .header("User-Agent", "Rusterino-Windows")
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(1_000_000)
+        .read_json()
+        .ok()?;
+    since(&entries, current, latest)
+}
+
 pub fn check() -> Result<Option<Release>> {
     let v = HTTP
         .get(API)
@@ -85,7 +129,15 @@ pub fn check() -> Result<Option<Release>> {
         .body_mut()
         .read_json()
         .map_err(|_| FAIL)?;
-    parse(&v, build())
+    let current = build();
+    let mut release = parse(&v, current)?;
+    if let Some(r) = &mut release
+        && r.number - current > 1
+    {
+        r.notes = history(current, r.number)
+            .unwrap_or_else(|| format!("{}\n\nEarlier release notes unavailable.", r.notes));
+    }
+    Ok(release)
 }
 fn verified(bytes: &[u8], hash: &str) -> bool {
     bytes.starts_with(b"MZ") && format!("{:x}", Sha256::digest(bytes)) == hash
@@ -208,4 +260,37 @@ fn public_upgrade() {
 #[ignore = "Disposable process for exercising Windows image replacement"]
 fn hold() {
     std::thread::sleep(std::time::Duration::from_secs(6))
+}
+
+#[test]
+fn preview_includes_all_published_changes_after_current_build() {
+    let entries: Vec<Changes> = serde_json::from_str(
+        r#"[
+        {"number":55,"titles":["New","Also new"]},
+        {"number":53,"titles":["First update"]},
+        {"number":52,"titles":["Already installed"]},
+        {"number":51,"titles":["Older version"]}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        since(&entries, 52, 55).unwrap(),
+        "v0.2.55\n• New\n• Also new\n\nv0.2.53\n• First update"
+    );
+    assert!(since(&entries, 55, 55).is_none());
+    assert!(since(&entries[1..], 52, 55).is_none());
+    assert_eq!(
+        summary("## What's new\n- a\n- b\n- c\n- d\n## Install"),
+        "• a\n• b\n• c\n• d"
+    );
+}
+
+#[test]
+#[ignore = "Requires a published release with a changes.json asset"]
+fn published_change_history() {
+    let release = check().unwrap().unwrap();
+    let notes = history(release.number - 3, release.number).unwrap();
+    assert!(notes.starts_with(&format!("v0.2.{}\n", release.number)));
+    assert!(!notes.contains(&format!("v0.2.{}\n", release.number - 3)));
+    println!("{notes}");
 }

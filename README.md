@@ -173,7 +173,7 @@ The app counts the latest live message from each of the last 24 distinct account
 
 ## Updates
 
-Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Hover over the **green ↑** beside the settings gear to see the available version and what changed. Clear drafts first, then click the arrow to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
+Successful pushes to main publish a Windows release. Starting with 0.2, the app checks GitHub Releases on startup and every four hours. Open **Settings → Application → Check for updates** to check immediately. Hover over the **green ↑** beside the settings gear to see changes since your installed version, newest first. Use the mouse wheel over the arrow or preview to read longer lists. Clear drafts first, then click the arrow to install and restart. The app verifies the executable against the SHA-256 digest returned by GitHub over HTTPS and runs its startup test before replacing the current file. This trusts the repository and GitHub. The updater does not independently verify publisher identity. The previous executable remains next to it with the suffix `.previous`.
 
 Users of 0.1 need to download once and sign in again. Their saved tabs and zoom carry forward. Run one copy per profile when updating.
 

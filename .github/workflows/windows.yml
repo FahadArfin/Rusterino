@@ -129,6 +129,11 @@ jobs:
       attestations: write
     concurrency: windows-release
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: history
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.sign.result == 'success' && 'signed' || 'Rusterino-Windows-x64' }}
@@ -160,16 +165,11 @@ jobs:
             signing="$signing · SignPath Foundation signing is not active for this build."
           fi
           # Keep the preview separate from installation and signing instructions.
-          changes=""
-          if [[ -n "$latest" ]]; then
-            changes=$(gh api "repos/$GH_REPO/compare/$latest...$GITHUB_SHA" \
-              --jq '.commits | reverse | .[:3][] | "- " + (.commit.message | split("\n")[0])' || true)
-          fi
-          if [[ -z "$changes" ]]; then
-            changes=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '"- " + (.commit.message | split("\n")[0])')
-          fi
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > published.txt
+          changes=$(python3 history/.github/changes.py history "$GITHUB_RUN_NUMBER" < published.txt)
           printf "## What's new\n\n%s\n\n## Install\n\n" "$changes" > release-notes.md
           printf '%s\n' "Rusterino is a portable Windows chat client for Twitch, Kick and YouTube. Download Rusterino.exe to a writable folder and run it. $signature Verify the GitHub build with gh attestation verify Rusterino.exe -R $GH_REPO. Hover over the green arrow beside Settings to preview future updates. Built from $GITHUB_SHA. $signing" >> release-notes.md
           gh release create "$tag" --target "$GITHUB_SHA" --title "Rusterino $tag for Windows x64" --latest \
             --notes-file release-notes.md \
-            Rusterino.exe Rusterino-Windows-x64.zip SHA256.txt
+            Rusterino.exe Rusterino-Windows-x64.zip SHA256.txt changes.json

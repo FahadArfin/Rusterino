@@ -948,7 +948,10 @@ impl App {
             && GetCursorPos(&mut cursor) != 0
             && WindowFromPoint(cursor) == self.hw
             && ScreenToClient(self.hw, &mut cursor) != 0;
-        let pointer = (hover && cursor.y >= self.chat_top() && !self.picker.open)
+        let pointer = (hover
+            && !chrome::over_preview(cursor.x, cursor.y)
+            && cursor.y >= self.chat_top()
+            && !self.picker.open)
             .then_some((cursor.x, cursor.y));
         dirty |= self.pointer != pointer;
         self.pointer = pointer;
@@ -1011,7 +1014,7 @@ impl App {
         );
         if self.panel.open {
             self.paint_panel(dc, w, h);
-            self.update_hint(dc, w, 94);
+            self.update_hint(dc, w, h, 94);
             BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
             SelectObject(dc, prev);
             DeleteObject(bmp);
@@ -1513,7 +1516,7 @@ impl App {
             tabs::details(dc, w, &self.rooms, self.active)
         }
         self.cache.dispatch();
-        self.update_hint(dc, w, chat_top);
+        self.update_hint(dc, w, h, chat_top);
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, prev);
         DeleteObject(bmp);
@@ -2395,6 +2398,15 @@ pub unsafe fn run() {
                 continue;
             }
             WM_KEYDOWN if a.key(msg.wParam as u32) => continue,
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONUP
+                if msg.hwnd == hw
+                    && chrome::over_preview(
+                        msg.lParam as i16 as i32,
+                        (msg.lParam >> 16) as i16 as i32,
+                    ) =>
+            {
+                continue;
+            }
             WM_LBUTTONDOWN if msg.hwnd == input && a.card.is_some() => {
                 a.card = None;
                 a.update();
@@ -2452,7 +2464,9 @@ pub unsafe fn run() {
             }
             WM_MOUSEWHEEL => {
                 let d = ((msg.wParam >> 16) as i16 as i32).signum();
-                if let Some(card) = &mut a.card {
+                if chrome::scroll_preview(d) {
+                    a.update()
+                } else if let Some(card) = &mut a.card {
                     card.scroll_by(d * 72);
                     a.update()
                 } else if a.panel.open {

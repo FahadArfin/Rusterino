@@ -22,6 +22,9 @@ enum Action {
 // separate from App so synchronous native messages never alias a paint borrow.
 thread_local! {
     static EXPANDED: Cell<bool> = const { Cell::new(false) };
+    static PREVIEW_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
+    static OFFSET: Cell<i32> = const { Cell::new(0) };
+    static MAX_SCROLL: Cell<i32> = const { Cell::new(0) };
     static HOVER: Cell<Option<Action>> = const { Cell::new(None) };
     static UPDATE: Cell<bool> = const { Cell::new(false) };
     static MAXIMIZED: Cell<bool> = const { Cell::new(false) };
@@ -91,6 +94,11 @@ unsafe fn hover(hwnd: HWND, next: Option<Action>) {
     let last = HOVER.replace(next);
     if last == next {
         return;
+    }
+    if last == Some(Action::Update) {
+        PREVIEW_RECT.set(None);
+        OFFSET.set(0);
+        MAX_SCROLL.set(0);
     }
     if last.is_none() {
         let mut leave = TRACKMOUSEEVENT {
@@ -266,18 +274,33 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     }
 }
 
+pub(super) fn over_preview(x: i32, y: i32) -> bool {
+    PREVIEW_RECT
+        .get()
+        .is_some_and(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y))
+}
+
+pub(super) fn scroll_preview(delta: i32) -> bool {
+    if HOVER.get() != Some(Action::Update) || PREVIEW_RECT.get().is_none() {
+        return false;
+    }
+    OFFSET.set((OFFSET.get() - delta * 54).clamp(0, MAX_SCROLL.get()));
+    true
+}
+
 impl App {
-    pub(super) unsafe fn update_hint(&self, dc: HDC, w: i32, top: i32) {
+    pub(super) unsafe fn update_hint(&self, dc: HDC, w: i32, h: i32, top: i32) {
+        PREVIEW_RECT.set(None);
         if HOVER.get() == Some(Action::Update)
             && !self.downloading
             && let Some(release) = &self.release
         {
-            preview(dc, w, top, release.number, &release.notes);
+            preview(dc, w, h, top, release.number, &release.notes);
         }
     }
 }
 
-unsafe fn preview(dc: HDC, w: i32, top: i32, number: u64, notes: &str) {
+unsafe fn preview(dc: HDC, w: i32, h: i32, top: i32, number: u64, notes: &str) {
     let width = 344.min(w - 16);
     let right = (Caption::new(w).update + 54).max(width + 8).min(w - 8);
     let x = right - width;
@@ -290,24 +313,44 @@ unsafe fn preview(dc: HDC, w: i32, top: i32, number: u64, notes: &str) {
     let mut text = wide(notes);
     let mut bounds = RECT {
         left: x + 14,
-        right: right - 14,
+        right: right - 20,
         top: y + 40,
         bottom: y + 40,
     };
     let flags = DT_WORDBREAK | DT_NOPREFIX;
-    let height =
-        DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags | DT_CALCRECT).clamp(20, 108);
-    bounds.right = right - 14;
-    bounds.bottom = bounds.top + height;
+    let full = DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags | DT_CALCRECT).max(20);
+    let height = full.min((h - y - COMPOSER_HEIGHT - 66).clamp(36, 320));
+    let max = full - height;
+    MAX_SCROLL.set(max);
+    let offset = OFFSET.get().min(max);
+    OFFSET.set(offset);
+    PREVIEW_RECT.set(Some(RECT {
+        left: x,
+        top: HEIGHT,
+        right,
+        bottom: y + height + 54,
+    }));
     round(dc, x, y, width, height + 54, 10, 0x191a20, 0x3e4049);
-    SetTextColor(dc, rgb(0xe2e3e9));
-    DrawTextW(
+    if max > 0 {
+        let thumb = ((height as i64 * height as i64 / full as i64) as i32).max(14);
+        let pos = (offset as i64 * (height - thumb) as i64 / max as i64) as i32;
+        rect(dc, right - 10, y + 40, 3, height, 0x34353e);
+        rect(dc, right - 10, y + 40 + pos, 3, thumb, 0x73e5a0);
+    }
+    let clip = SaveDC(dc);
+    bounds.right = right - 20;
+    IntersectClipRect(
         dc,
-        text.as_mut_ptr(),
-        -1,
-        &mut bounds,
-        flags | DT_END_ELLIPSIS,
+        bounds.left,
+        bounds.top,
+        bounds.right,
+        bounds.top + height,
     );
+    bounds.top -= offset;
+    bounds.bottom = bounds.top + full;
+    SetTextColor(dc, rgb(0xe2e3e9));
+    DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags);
+    RestoreDC(dc, clip);
     SelectObject(dc, heading);
     label(
         dc,
@@ -493,10 +536,12 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
                     .is_none();
             return Some(if drag { HTCAPTION } else { HTCLIENT } as isize);
         }
-        WM_MOUSEMOVE => hover(
-            hwnd,
-            action_at(hwnd, l as i16 as i32, (l >> 16) as i16 as i32, UPDATE.get()),
-        ),
+        WM_MOUSEMOVE => {
+            let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
+            if !over_preview(x, y) {
+                hover(hwnd, action_at(hwnd, x, y, UPDATE.get()));
+            }
+        }
         WM_MOUSELEAVE | WM_NCMOUSEMOVE => hover(hwnd, None),
         _ => {}
     }
@@ -518,6 +563,7 @@ mod tests {
             preview(
                 dc,
                 480,
+                320,
                 44,
                 52,
                 "• Preview updates by hovering over the green arrow and remove the signal bars",
@@ -525,6 +571,12 @@ mod tests {
             assert_eq!(GetPixel(dc, 16, 60), rgb(0x191a20));
             assert_eq!(GetPixel(dc, 420, 60), rgb(BG));
             assert_eq!(GetPixel(dc, 16, 220), rgb(BG));
+            preview(dc, 480, 320, 44, 55, &"Example update line\n".repeat(30));
+            assert!(over_preview(200, 100));
+            assert!(scroll_preview(-1));
+            assert_eq!(OFFSET.get(), 54);
+            assert!(scroll_preview(1));
+            assert_eq!(OFFSET.get(), 0);
             SelectObject(dc, old);
             DeleteObject(bitmap);
             DeleteDC(dc);
