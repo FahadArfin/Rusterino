@@ -288,6 +288,7 @@ enum Control {
 use Control::*;
 impl App {
     pub(super) unsafe fn open_panel(&mut self, page: Page) {
+        self.card = None;
         self.close_picker();
         self.panel.open = true;
         self.panel.page = page;

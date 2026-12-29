@@ -108,6 +108,7 @@ impl App {
         MoveWindow(self.search, p.x + 48, p.y + 23, p.w - 112, 24, 1);
     }
     pub(super) unsafe fn open_picker(&mut self) {
+        self.card = None;
         if self.rooms.is_empty() {
             self.start_join();
             return;

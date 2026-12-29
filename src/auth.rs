@@ -54,7 +54,7 @@ pub fn setting(key: &str) -> String {
             _ => String::new(),
         })
 }
-fn open(uri: &str) -> Result<()> {
+pub(crate) fn open(uri: &str) -> Result<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     let url = uri.encode_utf16().chain([0]).collect::<Vec<_>>();
     let result = unsafe {

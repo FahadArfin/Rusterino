@@ -89,6 +89,10 @@ pub struct Line {
     pub origin: Option<Site>,
     pub reply_login: String,
     pub sender_login: String,
+    // Initial polling results have no live timestamp but still need a stable identity.
+    pub initial_user: Option<Box<str>>,
+    pub author_image: Option<Box<str>>,
+    pub sub_months: u16,
     pub moderator: bool,
     pub subscriber: bool,
     // Only newly received viewer messages participate in live suggestions.
@@ -101,6 +105,13 @@ pub struct Line {
     pub id: String,
 }
 impl Line {
+    pub fn author_id(&self) -> &str {
+        self.live
+            .as_ref()
+            .map(|(_, id)| id.as_str())
+            .or(self.initial_user.as_deref())
+            .unwrap_or("")
+    }
     pub fn note(t: &str) -> Self {
         Self {
             text: t.into(),
@@ -332,16 +343,14 @@ impl Session {
                 if recent.len() > 200 {
                     recent.pop_front();
                 }
+                let uid = m["sender"]["id"]
+                    .as_u64()
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
+                let live = !initial && s(&m["type"]) == "message";
                 let mut line = Line {
-                    live: (!initial && s(&m["type"]) == "message").then(|| {
-                        (
-                            Instant::now(),
-                            m["sender"]["id"]
-                                .as_u64()
-                                .map(|n| n.to_string())
-                                .unwrap_or_default(),
-                        )
-                    }),
+                    initial_user: (!live).then(|| uid.as_str().into()),
+                    live: live.then(|| (Instant::now(), uid)),
                     name: s(&m["sender"]["username"]).into(),
                     id: key,
                     color: color(s(&m["sender"]["identity"]["color"])),
@@ -435,9 +444,15 @@ impl Session {
             self.status("Connected • YouTube API")?;
             for m in data["items"].as_array().into_iter().flatten() {
                 if let Some(t) = m["snippet"]["displayMessage"].as_str() {
+                    let author = &m["authorDetails"];
+                    let uid = s(&author["channelId"]);
+                    let live = !page.is_empty() && s(&m["snippet"]["type"]) == "textMessageEvent";
                     self.emit(Event::Chat(Line {
-                        live: (!page.is_empty() && s(&m["snippet"]["type"]) == "textMessageEvent")
-                            .then(|| (Instant::now(), s(&m["authorDetails"]["channelId"]).into())),
+                        initial_user: (!live).then(|| uid.into()),
+                        live: live.then(|| (Instant::now(), uid.into())),
+                        author_image: author["profileImageUrl"].as_str().map(Into::into),
+                        moderator: author["isChatModerator"].as_bool().unwrap_or(false),
+                        subscriber: author["isChatSponsor"].as_bool().unwrap_or(false),
                         name: s(&m["authorDetails"]["displayName"]).into(),
                         text: t.into(),
                         id: s(&m["id"]).into(),
@@ -483,6 +498,10 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
         reply_login: tag(tags, "reply-parent-user-login").into(),
         moderator: tag(tags, "mod") == "1",
         subscriber: tag(tags, "subscriber") == "1",
+        sub_months: tag(tags, "badge-info")
+            .split(',')
+            .find_map(|b| b.strip_prefix("subscriber/")?.parse().ok())
+            .unwrap_or(0),
         live: Some((Instant::now(), tag(tags, "user-id").into())),
         name,
         text: text.to_owned(),
@@ -521,6 +540,17 @@ mod tests {
             "Z123456789_"
         );
         assert!(Kick.parse("../x").is_none());
+    }
+    #[test]
+    fn twitch_profile_tags() {
+        let line = parse_line(
+            "user-id=147;subscriber=1;badge-info=subscriber/98;display-name=Alice",
+            ":alice!alice",
+            "hello",
+        );
+        assert_eq!(line.author_id(), "147");
+        assert_eq!(line.sub_months, 98);
+        assert!(line.subscriber);
     }
     #[test]
     fn emoji() {

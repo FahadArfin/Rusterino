@@ -8,6 +8,7 @@ mod groups;
 mod pacing;
 mod picker;
 mod picker_test;
+mod profile;
 mod replies;
 mod scroll;
 mod settings;
@@ -410,6 +411,7 @@ enum Account {
     Done(usize, Result<Login>),
 }
 struct App {
+    card: Option<profile::Card>,
     prefs: settings::Prefs,
     panel: settings::Panel,
     pacing: pacing::Settings,
@@ -485,6 +487,7 @@ impl App {
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
+        self.card = None;
         self.hover_since = None;
         self.completion = Default::default();
         self.link_to = None;
@@ -850,6 +853,9 @@ impl App {
         if !self.pending && !self.notice.is_empty() && self.last.elapsed().as_secs() > 8 {
             self.notice.clear();
             dirty = true
+        }
+        if let Some(card) = &mut self.card {
+            dirty |= card.poll();
         }
         let settings_dirty = dirty;
         for (i, r) in self.rooms.iter_mut().enumerate() {
@@ -1357,7 +1363,9 @@ impl App {
         if self.picker.open {
             self.draw_picker(dc, w, h);
         }
-        if self.tab_hover == tabs::Action::Select(self.active) && !self.joining {
+        if self.card.is_some() {
+            self.draw_profile(dc, w, h);
+        } else if self.tab_hover == tabs::Action::Select(self.active) && !self.joining {
             tabs::details(dc, w, &self.rooms, self.active)
         }
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
@@ -1390,6 +1398,10 @@ impl App {
         }
         if self.panel.open {
             self.panel_click(x, y, w, h);
+            return;
+        }
+        if self.card.is_some() {
+            self.profile_click(x, y, w, h);
             return;
         }
         if y < 94 {
@@ -1473,6 +1485,16 @@ impl App {
             self.selection.text.clear();
             self.selection.range = None;
             if let Some(point) = self.selection.hit(x, y) {
+                if point.1 == 0
+                    && self
+                        .selection
+                        .spans
+                        .iter()
+                        .any(|s| s.point == point && (s.left..s.right).contains(&x))
+                    && self.show_profile(point.0, x, y)
+                {
+                    return;
+                }
                 SetFocus(self.hw);
                 self.selection.anchor = Some((point, x, y));
                 self.selection.range = Some(Range::message(point.0));
@@ -1505,6 +1527,7 @@ impl App {
         }
     }
     unsafe fn start_join(&mut self) {
+        self.card = None;
         self.close_picker();
         self.link_to = None;
         self.joining = true;
@@ -1656,6 +1679,9 @@ impl App {
     unsafe fn key(&mut self, k: u32) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let focus = GetFocus();
+        if self.card.is_some() && self.profile_key(k) {
+            return true;
+        }
         if ctrl && k == 188 {
             if self.panel.open {
                 self.close_panel()
@@ -1936,6 +1962,7 @@ pub unsafe fn run() {
     SetWindowLongPtrW(find, GWLP_ID, 102);
     windows_sys::Win32::UI::Shell::SetWindowSubclass(find, Some(composer_proc), 4, 0);
     let mut a = Box::new(App {
+        card: None,
         prefs: if testing {
             Default::default()
         } else {
@@ -2117,6 +2144,7 @@ pub unsafe fn run() {
                     assert!(!dc.is_null());
                     a.paint(dc, bounds.right, bounds.bottom);
                     ReleaseDC(hw, dc);
+                    profile::check(&mut a, bounds.right, bounds.bottom);
                     let at = |id, word| {
                         a.selection
                             .spans
@@ -2231,6 +2259,10 @@ pub unsafe fn run() {
                 continue;
             }
             WM_KEYDOWN if a.key(msg.wParam as u32) => continue,
+            WM_LBUTTONDOWN if msg.hwnd == input && a.card.is_some() => {
+                a.card = None;
+                a.update();
+            }
             WM_LBUTTONDOWN if msg.hwnd == input && a.picker.open => {
                 a.close_picker();
             }
@@ -2251,7 +2283,9 @@ pub unsafe fn run() {
                 a.finish_selection(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
                 continue;
             }
-            WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONUP if msg.hwnd == hw && a.panel.open => {
+            WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONUP
+                if msg.hwnd == hw && (a.panel.open || a.card.is_some()) =>
+            {
                 continue;
             }
             WM_LBUTTONDBLCLK if msg.hwnd == hw => {
@@ -2282,7 +2316,10 @@ pub unsafe fn run() {
             }
             WM_MOUSEWHEEL => {
                 let d = ((msg.wParam >> 16) as i16 as i32).signum();
-                if a.panel.open {
+                if let Some(card) = &mut a.card {
+                    card.scroll_by(d * 72);
+                    a.update()
+                } else if a.panel.open {
                     a.panel_scroll(-d * 94)
                 } else if a.picker.open {
                     a.picker_scroll(-d * 120)

@@ -83,6 +83,14 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
 
+## Viewer profiles
+
+Click a sender’s **name** to open their profile. Click the **message text** for the usual Reply and Copy controls. The card shows recent messages from that account on the selected platform in this channel, newest first. Scroll with the wheel or arrow keys. Press **Esc** or click outside to close it.
+
+Use **Copy name**, **Copy ID** or **Reply** directly on the card. **View profile** opens the provider’s page. Availability depends on the message. When signed in, Twitch can supply a profile picture, creation date and follower count. Subscription months come from chat badges when supplied. Kick and YouTube details vary.
+
+History is limited to messages still in this channel’s memory buffers. Deleted and expired messages disappear. Rusterino does not fetch a viewer’s entire chat history or save a separate transcript.
+
 ## Settings
 
 Click the title bar gear or press **Ctrl+,**. Use **Ctrl+F** to search across all categories, **Ctrl+Tab** to switch categories and **Tab** to move between rows. Adjust a value with **← / →** or activate a control with **Enter**. **Esc** clears a search, then closes Settings. Incoming messages continue to arrive while you browse.
