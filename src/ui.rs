@@ -568,7 +568,7 @@ impl App {
             1,
         );
         self.place_search(w, h);
-        self.panel.resize(w);
+        self.panel.resize(w, h);
     }
     unsafe fn zoom(&mut self, n: i32) {
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -2327,6 +2327,23 @@ pub unsafe fn run() {
     SendMessageW(find, 0xc5, 80, 0);
     SetWindowLongPtrW(find, GWLP_ID, 102);
     windows_sys::Win32::UI::Shell::SetWindowSubclass(find, Some(composer_proc), 4, 0);
+    let reasons = CreateWindowExW(
+        0,
+        wide("EDIT").as_ptr(),
+        null(),
+        WS_CHILD | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+        0,
+        0,
+        0,
+        0,
+        hw,
+        null_mut(),
+        instance,
+        null(),
+    );
+    assert!(!reasons.is_null());
+    SendMessageW(reasons, WM_SETFONT, body_font as usize, 1);
+    SendMessageW(reasons, 0xc5, 900, 0);
     let mut a = Box::new(App {
         card: None,
         thread: None,
@@ -2335,7 +2352,7 @@ pub unsafe fn run() {
         } else {
             settings::Prefs::load()
         },
-        panel: settings::Panel::new(find),
+        panel: settings::Panel::new(find, reasons),
         pacing: if testing {
             Default::default()
         } else {

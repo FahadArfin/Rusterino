@@ -25,8 +25,38 @@ pub(super) struct Prefs {
     pub badges: bool,
     pub highlights: bool,
     pub suggestions: bool,
+    pub reasons: Vec<String>,
     pub emotes: bool,
 }
+fn default_reasons() -> Vec<String> {
+    [
+        "Spam",
+        "Harassment",
+        "Spoilers",
+        "Hate speech",
+        "Backseating",
+        "Self-promotion",
+        "Off-topic messages",
+    ]
+    .map(String::from)
+    .into()
+}
+
+fn reason_lines(text: &str) -> Option<Vec<String>> {
+    let mut reasons = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        let reason = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if reason.chars().count() > 500 || reason.chars().any(char::is_control) {
+            return None;
+        }
+        if !reason.is_empty() && seen.insert(reason.to_lowercase()) {
+            reasons.push(reason);
+        }
+    }
+    (reasons.join("\r\n").encode_utf16().count() <= 900).then_some(reasons)
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -40,6 +70,7 @@ impl Default for Prefs {
             badges: true,
             highlights: true,
             suggestions: true,
+            reasons: default_reasons(),
             emotes: true,
         }
     }
@@ -62,6 +93,7 @@ impl Prefs {
         if !BADGE_SIZES.contains(&p.badge_px) {
             p.badge_px = 0;
         }
+        p.reasons = reason_lines(&p.reasons.join("\r\n")).unwrap_or_else(default_reasons);
         p.theme = p.theme.min(THEMES.len() - 1);
         p.family = p.family.min(FONTS.len() - 1);
         p.density = p.density.min(DENSITY.len() - 1);
@@ -137,6 +169,7 @@ enum Item {
     Wheel,
     LoginTo(usize),
     Moderation,
+    Reasons,
     Api,
     Reconnect,
     Updates,
@@ -245,6 +278,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Moderation,
         "Twitch moderation",
         "Optional sign-in for bans and timeouts",
+    ),
+    (
+        Chat,
+        Reasons,
+        "Moderation reasons",
+        "Edit ban and timeout suggestions",
     ),
     (Accounts, Api, "API settings", "Edit provider configuration"),
     (
@@ -439,6 +478,9 @@ impl Dropdown {
 pub(super) struct Panel {
     pub open: bool,
     find: HWND,
+    editor: HWND,
+    editing: bool,
+    error: Option<&'static str>,
     page: Page,
     query: String,
     scroll: i32,
@@ -447,10 +489,13 @@ pub(super) struct Panel {
     dropdown: Option<Dropdown>,
 }
 impl Panel {
-    pub fn new(find: HWND) -> Self {
+    pub fn new(find: HWND, editor: HWND) -> Self {
         Self {
             open: false,
             find,
+            editor,
+            editing: false,
+            error: None,
             page: Appearance,
             query: String::new(),
             scroll: 0,
@@ -459,7 +504,8 @@ impl Panel {
             dropdown: None,
         }
     }
-    pub unsafe fn resize(&self, w: i32) {
+    pub unsafe fn resize(&self, w: i32, h: i32) {
+        MoveWindow(self.editor, 34, 132, (w - 68).max(30), (h - 210).max(30), 1);
         MoveWindow(
             self.find,
             left(w) + 50,
@@ -518,6 +564,8 @@ impl App {
     pub(super) unsafe fn close_panel(&mut self) {
         self.panel.dropdown = None;
         self.panel.open = false;
+        self.panel.editing = false;
+        ShowWindow(self.panel.editor, SW_HIDE);
         self.pointer = None;
         ShowWindow(self.panel.find, SW_HIDE);
         ShowWindow(self.input, SW_SHOW);
@@ -571,6 +619,7 @@ impl App {
                 "Sign out"
             }),
             Moderation => Button("Authorize"),
+            Reasons => Button("Edit"),
             Api => Button("Open"),
             Reconnect => Button("Reconnect"),
             Updates => Button("Check now"),
@@ -588,6 +637,16 @@ impl App {
     unsafe fn change(&mut self, key: Item, index: usize) {
         let p = &mut self.prefs;
         match key {
+            Reasons => {
+                self.panel.editing = true;
+                self.panel.error = None;
+                ShowWindow(self.panel.find, SW_HIDE);
+                set(self.panel.editor, &p.reasons.join("\r\n"));
+                ShowWindow(self.panel.editor, SW_SHOW);
+                SetFocus(self.panel.editor);
+                self.update();
+                return;
+            }
             Theme => p.theme = index,
             Font => {
                 p.family = index;
@@ -663,7 +722,35 @@ impl App {
         }
         self.update();
     }
+    unsafe fn finish_reasons(&mut self, save: bool) {
+        if save {
+            let Some(reasons) = reason_lines(&read(self.panel.editor)) else {
+                self.panel.error = Some("Each reason must be 500 characters or fewer.");
+                self.update();
+                return;
+            };
+            let mut prefs = self.prefs.clone();
+            prefs.reasons = reasons;
+            if !self.testing && prefs.save(&auth::dir().join("preferences.json")).is_err() {
+                self.panel.error = Some("Could not save reasons. Please try again.");
+                self.update();
+                return;
+            }
+            self.prefs = prefs;
+            self.suggestions = Default::default();
+            self.panel.failed = false;
+        }
+        self.panel.editing = false;
+        ShowWindow(self.panel.editor, SW_HIDE);
+        ShowWindow(self.panel.find, SW_SHOW);
+        SetFocus(self.panel.find);
+        self.update();
+    }
     pub(super) unsafe fn panel_scroll(&mut self, delta: i32) {
+        if self.panel.editing {
+            SendMessageW(self.panel.editor, 0xb6, 0, (delta.signum() * 3) as isize);
+            return;
+        }
         if let Some(menu) = &mut self.panel.dropdown {
             menu.scroll(delta.signum() * 3);
             self.update();
@@ -677,6 +764,15 @@ impl App {
         self.update()
     }
     pub(super) unsafe fn panel_key(&mut self, k: u32, ctrl: bool) -> bool {
+        if self.panel.editing {
+            match (ctrl, k) {
+                (_, 27) => self.finish_reasons(false),
+                (true, 83 | 13) => self.finish_reasons(true),
+                (_, 9) => return true,
+                _ => return ctrl && completion::shortcut(self.panel.editor, k),
+            }
+            return true;
+        }
         let find = self.panel.find;
         if GetFocus() == find {
             self.panel.dropdown = None;
@@ -770,6 +866,20 @@ impl App {
         true
     }
     pub(super) unsafe fn panel_click(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if self.panel.editing {
+            if (h - 50..h - 16).contains(&y) {
+                if (w - 108..w - 22).contains(&x) {
+                    self.finish_reasons(true);
+                } else if (w - 204..w - 118).contains(&x) {
+                    self.finish_reasons(false);
+                } else if (20..175).contains(&x) {
+                    set(self.panel.editor, &default_reasons().join("\r\n"));
+                    self.panel.error = None;
+                    self.update();
+                }
+            }
+            return;
+        }
         if let Some(mut menu) = self.panel.dropdown.take() {
             if let Some(i) = menu.hit(x, y) {
                 if menu.visible < menu.key.count() && x >= menu.x + SELECT_WIDTH - 9 {
@@ -856,6 +966,37 @@ impl Room {
 }
 impl App {
     pub(super) unsafe fn paint_panel(&mut self, dc: HDC, w: i32, h: i32) {
+        if self.panel.editing {
+            rect(dc, 0, chrome::HEIGHT, w, h - chrome::HEIGHT, 0x101013);
+            SelectObject(dc, self.title_font);
+            label(dc, 22, 48, w - 44, 32, "Moderation reasons", WHITE, false);
+            SelectObject(dc, self.body_font);
+            let hint = self
+                .panel
+                .error
+                .unwrap_or("One per line. Clear the list to disable suggestions.");
+            label(
+                dc,
+                22,
+                80,
+                w - 44,
+                30,
+                hint,
+                if self.panel.error.is_some() {
+                    ACCENT
+                } else {
+                    MUTED
+                },
+                false,
+            );
+            round(dc, 22, 120, w - 44, h - 186, 8, FIELD, 0x414149);
+            SelectObject(dc, self.small);
+            label(dc, 20, h - 50, 155, 34, "Restore defaults", MUTED, false);
+            label(dc, w - 204, h - 50, 86, 34, "Cancel", WHITE, true);
+            round(dc, w - 108, h - 50, 86, 34, 8, ACCENT, ACCENT);
+            label(dc, w - 108, h - 50, 86, 34, "Save", 0x20150e, true);
+            return;
+        }
         let side = left(w);
         let rows = self.panel.rows();
         if GetFocus() == self.panel.find
@@ -1250,6 +1391,22 @@ pub(super) unsafe fn check(a: &mut App) {
             .all(|r| r.limit == 200)
     );
     a.paint(dc, 480, 320);
+    a.change(Reasons, 0);
+    assert!(a.panel.editing);
+    a.paint(dc, 480, 320);
+    set(a.panel.editor, "Spam\r\nRepeated links\r\nspam");
+    a.panel_click(420, 285, 480, 320);
+    assert!(!a.panel.editing);
+    assert_eq!(a.prefs.reasons, ["Spam", "Repeated links"]);
+    a.change(Reasons, 0);
+    a.panel_click(70, 285, 480, 320);
+    assert_eq!(read(a.panel.editor), default_reasons().join("\r\n"));
+    a.panel_key(27, false);
+    assert_eq!(a.prefs.reasons, ["Spam", "Repeated links"]);
+    a.change(Reasons, 0);
+    set(a.panel.editor, "");
+    a.panel_key(83, true);
+    assert!(a.prefs.reasons.is_empty());
     set(a.panel.find, "twitch");
     assert_eq!(
         a.panel
@@ -1350,6 +1507,7 @@ mod tests {
         let file =
             std::env::temp_dir().join(format!("rusterino-prefs-{}.json", std::process::id()));
         let p = Prefs {
+            reasons: vec!["Repeated links".into(), "Spoilers".into()],
             family: 2,
             emote_px: 48,
             badge_px: 40,
@@ -1365,6 +1523,7 @@ mod tests {
         assert_eq!(p.emote_height(36), 48);
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
+        assert_eq!(old.reasons, default_reasons());
         assert_eq!(old.badge_size(10), 22);
         assert_eq!(old.badge_size(16), 22);
         assert_eq!(old.emote_height(16), 40);

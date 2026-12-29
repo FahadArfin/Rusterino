@@ -173,6 +173,8 @@ Type **/** to browse commands. **Tab** fills in the command. For **/ban** and **
 | /ban @name spam | Bans someone indefinitely. The reason is optional. |
 | /unban @name | Removes a ban or timeout |
 
+After the ban username or timeout duration, choose a reason with **Tab** or click, type your own, or press **Esc** to skip. **Enter** opens the confirmation. To customize both commands, go to **Settings → Messages → Moderation reasons → Edit**. Put one reason per line in your preferred order and click **Save**. Clear the list to disable suggestions or use **Restore defaults** to start over.
+
 For moderation, select **Settings → Accounts → Twitch moderation → Authorize**. This optional Twitch sign-in requests the additional **moderator:manage:banned_users** permission and replaces the active Twitch login on success. You must be a moderator or broadcaster in the destination channel. Check the account, user and channel in the confirmation before approving. Moderation commands go directly to Twitch’s moderation API and never appear as ordinary chat messages.
 
 ## Live Tab suggestions

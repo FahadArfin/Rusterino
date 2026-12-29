@@ -19,15 +19,30 @@ const DURATIONS: &[(&str, &str)] = &[
 pub(super) enum List {
     Commands,
     Duration,
+    Reason,
 }
 impl List {
-    pub(super) fn rows(self) -> &'static [(&'static str, &'static str)] {
+    fn rows(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Commands => COMMANDS,
             Self::Duration => DURATIONS,
+            Self::Reason => &[],
         }
     }
-    pub(super) fn matches(self, prefix: &str) -> Vec<usize> {
+    pub(super) fn row(self, index: usize, reasons: &[String]) -> Option<(&str, &str)> {
+        match self {
+            Self::Reason => reasons.get(index).map(|s| (s.as_str(), "")),
+            _ => self.rows().get(index).copied(),
+        }
+    }
+    pub(super) fn matches(self, prefix: &str, reasons: &[String]) -> Vec<usize> {
+        if self == Self::Reason {
+            return reasons
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.to_lowercase().contains(prefix).then_some(i))
+                .collect();
+        }
         self.rows()
             .iter()
             .enumerate()
@@ -64,6 +79,25 @@ fn duration(word: &str) -> Option<u32> {
     let seconds = number.parse::<u32>().ok()?.checked_mul(scale)?;
     (1..=1_209_600).contains(&seconds).then_some(seconds)
 }
+// Match complete command arguments before treating the remainder as a reason.
+pub(super) fn reason_prefix(text: &str) -> Option<&str> {
+    let (cmd, rest) = text.trim_start().split_once(char::is_whitespace)?;
+    let (user, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    if !valid_user(user) {
+        return None;
+    }
+    let reason = match cmd {
+        "/ban" => rest,
+        "/timeout" => {
+            let (time, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            duration(time)?;
+            rest
+        }
+        _ => return None,
+    };
+    Some(reason.trim_start())
+}
+
 fn parse(text: &str) -> Result<Option<Request<'_>>> {
     let mut words = text.split_whitespace();
     let cmd = words.next().unwrap_or_default();
@@ -241,8 +275,8 @@ impl App {
 
 #[test]
 fn command_validation() {
-    assert_eq!(List::Commands.matches("/"), [0, 1, 2, 3]);
-    assert_eq!(List::Commands.matches("/ti"), [1]);
+    assert_eq!(List::Commands.matches("/", &[]), [0, 1, 2, 3]);
+    assert_eq!(List::Commands.matches("/ti", &[]), [1]);
     assert_eq!(parse("/me waves"), Ok(None));
     for invalid in [
         "/",
@@ -298,4 +332,25 @@ fn timeout_presets_and_limits() {
     ] {
         assert_eq!(duration(invalid), None);
     }
+}
+
+#[test]
+fn reasons_only_after_valid_arguments() {
+    assert_eq!(reason_prefix("/ban @user "), Some(""));
+    assert_eq!(
+        reason_prefix("/timeout user 10m Repeated l"),
+        Some("Repeated l")
+    );
+    assert_eq!(reason_prefix("  /timeout  @user  60  "), Some(""));
+    for draft in [
+        "/timeout user ",
+        "/timeout user 0 ",
+        "/ban ",
+        "/ban @user",
+        "/me waves ",
+        "/unban user ",
+    ] {
+        assert_eq!(reason_prefix(draft), None);
+    }
+    assert!(List::Reason.matches("", &[]).is_empty());
 }

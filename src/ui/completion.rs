@@ -103,6 +103,12 @@ impl Edit {
         if !valid(name) {
             return None;
         }
+        Self::phrase(text, range, name)
+    }
+    fn phrase(text: &str, range: &Bytes<usize>, name: &str) -> Option<Self> {
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
         let left = &text[..range.start];
         let right = &text[range.end..];
         let mut replacement = String::new();
@@ -331,6 +337,17 @@ fn argument(
 ) -> Option<(Bytes<usize>, String, Option<commands::List>)> {
     let word = current_word(text, caret.clone())?;
     let start = caret.start - word.len();
+    if let Some(reason) = commands::reason_prefix(&text[..caret.start]) {
+        // Never replace an existing reason when editing earlier arguments.
+        if !text[caret.start..].trim().is_empty() {
+            return None;
+        }
+        return Some((
+            caret.start - reason.len()..caret.start,
+            reason.to_lowercase(),
+            Some(commands::List::Reason),
+        ));
+    }
     let mut args = text[..start].split_whitespace();
     match (args.next()?, args.next(), args.next()) {
         ("/timeout" | "/ban", None, None) => {
@@ -601,7 +618,7 @@ impl App {
         };
         menu.ids = match (&token, list, revision, catalog) {
             _ if mention.is_some() => Vec::new(),
-            (Some((_, query)), Some(kind), _, _) => kind.matches(query),
+            (Some((_, query)), Some(kind), _, _) => kind.matches(query, &self.prefs.reasons),
             (Some((_, query)), None, Some(_), Some(catalog)) => emote_matches(catalog, query),
             (Some((_, query)), None, None, _) => {
                 let mut ids = grid::emoji_matches(query);
@@ -637,13 +654,22 @@ impl App {
                     .get(menu.selected)
                     .map(|p| p.mention.as_str())
                     .or_else(|| entry.map(|e| e.name.as_str()))
-                    .or_else(|| menu.list.map(|kind| kind.rows()[menu.ids[menu.selected]].0))
+                    .or_else(|| {
+                        menu.list
+                            .and_then(|kind| kind.row(menu.ids[menu.selected], &self.prefs.reasons))
+                            .map(|row| row.0)
+                    })
                 else {
                     return false;
                 };
                 let text = read(self.input);
                 let (range, query) = menu.token.as_ref().unwrap();
-                if let Some(edit) = Edit::new(&text, range, name)
+                let edit = if menu.list == Some(commands::List::Reason) {
+                    Edit::phrase(&text, range, name)
+                } else {
+                    Edit::new(&text, range, name)
+                };
+                if let Some(edit) = edit
                     && edit.apply(self.input, &text, range)
                 {
                     self.completion.last = if menu.revision.is_some() {
@@ -655,8 +681,12 @@ impl App {
                     if let Some(entry) = entry {
                         self.library.used(entry);
                     }
+                    let reason = menu.list == Some(commands::List::Reason);
                     *menu = Default::default();
                     self.refresh_suggestions();
+                    if reason {
+                        self.suggestions.dismiss();
+                    }
                 }
             }
             _ => return false,
@@ -713,6 +743,7 @@ impl App {
             match list {
                 commands::List::Commands => "Commands",
                 commands::List::Duration => "Timeout duration",
+                commands::List::Reason => "Reason (optional)",
             }
             .into()
         } else if !menu.people.is_empty() {
@@ -741,7 +772,22 @@ impl App {
             }
             SelectObject(dc, self.body_font);
             if let Some(list) = menu.list {
-                let (command, hint) = list.rows()[menu.ids[i]];
+                let Some((command, hint)) = list.row(menu.ids[i], &self.prefs.reasons) else {
+                    continue;
+                };
+                if list == commands::List::Reason {
+                    label(
+                        dc,
+                        26,
+                        y,
+                        width - 38,
+                        ROW,
+                        command,
+                        if i == menu.selected { ACCENT } else { WHITE },
+                        false,
+                    );
+                    continue;
+                }
                 SelectObject(dc, self.small);
                 label(
                     dc,
