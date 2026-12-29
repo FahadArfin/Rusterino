@@ -1026,6 +1026,7 @@ impl App {
             let mut added = 0;
             let cap = (self.size + 15) * 4;
             let emote_h = self.prefs.emote_height(self.size);
+            let badge_size = self.prefs.badge_size(self.size);
             // Keep ordinary single-source frames allocation-free for the timeline.
             let picked = self.selection.range.and_then(|range| match range {
                 Range(Point(id, 1), Point(end, usize::MAX)) if id == end => Some(id),
@@ -1049,22 +1050,22 @@ impl App {
                 let personal =
                     self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + self.prefs.spacing();
-                // Only rows containing an emote grow. Keep the surrounding text rhythm.
-                let mut layout = vec![(0, lineh)];
                 let mut spans = Vec::new();
-                let badge_size = self.size.clamp(16, 32);
                 let count = if self.prefs.badges {
                     source_room.badges.list(l).count()
                 } else {
                     0
                 };
                 let fallback = self.prefs.badges && count == 0 && (l.moderator || l.subscriber);
-                let mut x = 14
-                    + if fallback {
-                        self.size
-                    } else {
-                        count as i32 * (badge_size + 3)
-                    };
+                // Only the first line needs room for badges, even when the text wraps.
+                let slots = if fallback { 1 } else { count as i32 };
+                let first = if slots > 0 {
+                    lineh.max(badge_size)
+                } else {
+                    lineh
+                };
+                let mut layout = vec![(0, first)];
+                let mut x = 14 + slots * (badge_size + 3);
                 if r.combined {
                     x += self.size + 5;
                 }
@@ -1109,7 +1110,7 @@ impl App {
                         row += 1
                     }
                     if img.is_some() {
-                        layout[row].1 = lineh.max(emote_h + 1);
+                        layout[row].1 = layout[row].1.max(emote_h + 1);
                     }
                     spans.push((
                         x,
@@ -1172,18 +1173,19 @@ impl App {
                 if personal {
                     rect(dc, 4, bottom, 3, height, 0x76b9ff);
                 }
-                let badge = (self.size * 2 / 5).max(5);
-                let mut badge_x = 14 + self.size / 2;
+                let mut bx = 14;
                 if r.combined {
                     glyph::platform(
                         dc,
-                        badge_x,
+                        bx + self.size / 2,
                         bottom + 3 + lineh / 2,
-                        badge,
+                        (self.size * 2 / 5).max(5),
                         l.origin.unwrap_or(r.site),
                     );
-                    badge_x += self.size + 5;
+                    bx += self.size + 5;
                 }
+                let badge = badge_size / 2;
+                let badge_x = bx + badge;
                 if fallback && l.moderator {
                     glyph::sword(dc, badge_x, bottom + 3 + lineh / 2, badge, 0x64e680)
                 } else if fallback && l.subscriber {
@@ -1191,9 +1193,8 @@ impl App {
                 }
                 if self.prefs.badges && !fallback && bottom + lineh + 3 >= 94 {
                     let source = r.source(l.origin.unwrap_or(r.site)).unwrap();
-                    let size = self.size.clamp(16, 32);
+                    let size = badge_size;
                     let by = bottom + 3 + (lineh - size) / 2;
-                    let mut bx = badge_x - self.size / 2;
                     for item in source.badges.list(l) {
                         if let Some(b) = self.cache.get(&item.url) {
                             self.animating |= b.animated();

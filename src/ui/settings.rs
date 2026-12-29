@@ -7,6 +7,7 @@ pub(super) const DEFAULT_LIMIT: usize = 350;
 const LIMITS: [usize; 5] = [100, 200, DEFAULT_LIMIT, 500, 1000];
 // Zero selects automatic sizing. Fixed values are heights in pixels.
 const EMOTE_HEIGHTS: [i32; 10] = [0, 20, 24, 28, 32, 40, 48, 56, 64, 80];
+const BADGE_SIZES: [i32; 10] = [0, 12, 16, 18, 20, 24, 28, 32, 40, 48];
 const FONTS: [&str; 4] = ["Segoe UI", "Calibri", "Arial", "Consolas"];
 const THEMES: [&str; 4] = ["Charcoal", "Midnight", "Graphite", "Black"];
 const DENSITY: [&str; 3] = ["Compact", "Normal", "Roomy"];
@@ -18,6 +19,7 @@ pub(super) struct Prefs {
     family: usize,
     density: usize,
     emote_px: i32,
+    badge_px: i32,
     pub limit: usize,
     pub wheel: i32,
     pub badges: bool,
@@ -32,6 +34,7 @@ impl Default for Prefs {
             family: 0,
             density: 1,
             emote_px: 0,
+            badge_px: 0,
             limit: DEFAULT_LIMIT,
             wheel: 3,
             badges: true,
@@ -56,6 +59,9 @@ impl Prefs {
         if !EMOTE_HEIGHTS.contains(&p.emote_px) {
             p.emote_px = 0;
         }
+        if !BADGE_SIZES.contains(&p.badge_px) {
+            p.badge_px = 0;
+        }
         p.theme = p.theme.min(THEMES.len() - 1);
         p.family = p.family.min(FONTS.len() - 1);
         p.density = p.density.min(DENSITY.len() - 1);
@@ -69,6 +75,13 @@ impl Prefs {
     }
     pub fn background(&self) -> u32 {
         [BG, 0x101827, 0x202125, 0x000000][self.theme]
+    }
+    pub fn badge_size(&self, text_size: i32) -> i32 {
+        if self.badge_px == 0 {
+            text_size.clamp(16, 32)
+        } else {
+            self.badge_px
+        }
     }
     pub fn emote_height(&self, text_size: i32) -> i32 {
         if self.emote_px == 0 {
@@ -112,6 +125,7 @@ enum Item {
     Font,
     Zoom,
     EmoteSize,
+    BadgeSize,
     Spacing,
     Badges,
     Highlights,
@@ -151,6 +165,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         EmoteSize,
         "Emote size",
         "Auto scales with text from 48 to 80 px.",
+    ),
+    (
+        Appearance,
+        BadgeSize,
+        "Badge size",
+        "Auto scales with text from 16 to 32 px.",
     ),
     (
         Appearance,
@@ -257,6 +277,7 @@ impl Item {
             Font => FONTS.len(),
             Zoom => 27,
             EmoteSize => EMOTE_HEIGHTS.len(),
+            BadgeSize => BADGE_SIZES.len(),
             Spacing => DENSITY.len(),
             Pause => pacing::MODES.len(),
             HistorySize => LIMITS.len(),
@@ -268,7 +289,8 @@ impl Item {
         match self {
             Theme => THEMES[i].into(),
             Font => FONTS[i].into(),
-            EmoteSize if i == 0 => "Auto".into(),
+            EmoteSize | BadgeSize if i == 0 => "Auto".into(),
+            BadgeSize => format!("{} px", BADGE_SIZES[i]),
             EmoteSize => format!("{} px", EMOTE_HEIGHTS[i]),
             Zoom => format!("{} px", 10 + i),
             Spacing => DENSITY[i].into(),
@@ -507,6 +529,12 @@ impl App {
         match key {
             Theme => Choice(p.theme),
             Font => Choice(p.family),
+            BadgeSize => Choice(
+                BADGE_SIZES
+                    .iter()
+                    .position(|n| *n == p.badge_px)
+                    .unwrap_or(0),
+            ),
             EmoteSize => Choice(
                 EMOTE_HEIGHTS
                     .iter()
@@ -557,6 +585,7 @@ impl App {
                 p.family = index;
                 self.zoom(self.size);
             }
+            BadgeSize => p.badge_px = BADGE_SIZES[index],
             EmoteSize => p.emote_px = EMOTE_HEIGHTS[index],
             Zoom => self.zoom(10 + index as i32),
             Spacing => p.density = index,
@@ -1019,7 +1048,12 @@ impl App {
             label(dc, x + 2, y, w - x - 20, 24, "Preview", muted, false);
             let line = self.size + self.prefs.spacing() + 6;
             let emote = self.prefs.emote_height(self.size);
-            let first = line.max(emote + 7);
+            let badge = if self.prefs.badges {
+                self.prefs.badge_size(self.size)
+            } else {
+                0
+            };
+            let first = line.max(emote.max(badge) + 7);
             round(
                 dc,
                 x,
@@ -1030,7 +1064,7 @@ impl App {
                 self.prefs.background(),
                 0x323239,
             );
-            let tx = x + 14 + if self.prefs.badges { self.size + 4 } else { 0 };
+            let tx = x + 14 + if self.prefs.badges { badge + 4 } else { 0 };
             for (i, name, text, color) in [
                 (0, "Luna:", "What a play!", 0x76dafc),
                 (1, "Kai:", "One more round?", 0xf1a2d0),
@@ -1040,9 +1074,9 @@ impl App {
                 if i == 0 && self.prefs.badges {
                     glyph::star(
                         dc,
-                        x + 14 + self.size / 2,
+                        x + 14 + badge / 2,
                         top + line / 2,
-                        self.size * 2 / 5,
+                        badge / 2,
                         0xd09cff,
                         true,
                     );
@@ -1175,6 +1209,16 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(a.prefs.emote_height(a.size), 64);
     assert_eq!(a.size, text_size);
     a.paint(dc, 740, 800);
+    a.panel_click(740 - 50, TOP + ROW * 4 + 25, 740, 800);
+    a.paint(dc, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    assert_eq!(menu.key, BadgeSize);
+    let (x, y) = (menu.x + 35, menu.y + 4 + OPTION_HEIGHT * 7 + 10);
+    a.panel_click(x, y, 740, 800);
+    assert_eq!(a.prefs.badge_size(a.size), 32);
+    assert_eq!(a.prefs.emote_height(a.size), 64);
+    assert_eq!(a.size, text_size);
+    a.paint(dc, 740, 800);
     a.panel_click(480 - 50, TOP + 25, 480, 320);
     a.paint(dc, 480, 320);
     assert!(a.panel.dropdown.is_some());
@@ -1213,6 +1257,7 @@ mod tests {
                 for key in [
                     Zoom,
                     EmoteSize,
+                    BadgeSize,
                     Theme,
                     Font,
                     Pause,
@@ -1278,6 +1323,7 @@ mod tests {
         assert_eq!(results(Accounts, "  ZoOM "), vec![2]);
         assert_eq!(ITEMS[results(Chat, "buffers history")[0]].1, HistorySize);
         assert_eq!(ITEMS[results(Chat, "emote size")[0]].1, EmoteSize);
+        assert_eq!(ITEMS[results(Chat, "badge size")[0]].1, BadgeSize);
         assert!(results(Accounts, "unrelated").is_empty());
     }
     #[test]
@@ -1287,24 +1333,31 @@ mod tests {
         let p = Prefs {
             family: 2,
             emote_px: 48,
+            badge_px: 40,
             limit: 500,
             emotes: false,
             ..Default::default()
         };
         p.save(&file).unwrap();
         assert_eq!(Prefs::from_path(&file), p);
+        assert_eq!(p.badge_size(10), 40);
+        assert_eq!(p.badge_size(36), 40);
         assert_eq!(p.emote_height(10), 48);
         assert_eq!(p.emote_height(36), 48);
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
+        assert_eq!(old.badge_size(10), 16);
+        assert_eq!(old.badge_size(18), 18);
+        assert_eq!(old.badge_size(36), 32);
         assert_eq!(old.emote_height(18), 48);
         assert_eq!(old.emote_height(36), 80);
         fs::write(
             &file,
-            br#"{"emote_px":999,"wheel":-30,"family":900,"limit":99999}"#,
+            br#"{"badge_px":999,"emote_px":999,"wheel":-30,"family":900,"limit":99999}"#,
         )
         .unwrap();
         let p = Prefs::from_path(&file);
+        assert_eq!(p.badge_size(27), 27);
         assert_eq!(p.emote_height(27), 61);
         assert_eq!((p.wheel, p.font(), p.limit), (1, "Consolas", DEFAULT_LIMIT));
         fs::remove_file(file).unwrap();
