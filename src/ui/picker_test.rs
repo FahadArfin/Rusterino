@@ -214,6 +214,16 @@ pub(super) unsafe fn check(a: &mut App) {
         SendMessageW(input, 0xb1, text.len(), text.len() as isize);
         assert!(!a.backspace_inline());
     }
+    let draft = "yo why 😄 pepeJam";
+    set(input, draft);
+    SendMessageW(input, WM_LBUTTONDBLCLK, 1, (10 << 16) | 40);
+    SendMessageW(input, WM_LBUTTONUP, 0, (10 << 16) | 40);
+    assert_eq!(completion::selection(input, draft), Some(0..draft.len()));
+    assert!(!a.backspace_inline());
+    SendMessageW(input, WM_CHAR, 8, 1);
+    assert_eq!(read(input), "");
+    SendMessageW(input, WM_UNDO, 0, 0);
+    assert_eq!(read(input), draft);
     set(input, "pep");
     SendMessageW(input, 0xb1, 3, 3);
     assert!(a.key_with_modifiers(27, false, false));

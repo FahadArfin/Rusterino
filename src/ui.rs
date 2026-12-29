@@ -255,6 +255,13 @@ unsafe extern "system" fn composer_proc(
     _data: usize,
 ) -> isize {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    // Only the message field selects the full draft. Search and channel
+    // fields keep the native double-click word selection.
+    if _id == 1 && m == WM_LBUTTONDBLCLK {
+        SetFocus(input);
+        completion::shortcut(input, 65);
+        return 0;
+    }
     let paste = if _id == 1 {
         composer::before(input, m, w)
     } else {
