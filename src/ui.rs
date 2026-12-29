@@ -1206,8 +1206,15 @@ impl App {
                     );
                     let c = if bold {
                         if l.color == 0 {
-                            [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9]
-                                [l.name.bytes().map(usize::from).sum::<usize>() % 5]
+                            // Preserve the previous color seed without showing the echo label.
+                            let seed = if l.local_echo { " · local" } else { "" };
+                            [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9][l
+                                .name
+                                .bytes()
+                                .chain(seed.bytes())
+                                .map(usize::from)
+                                .sum::<usize>()
+                                % 5]
                         } else {
                             let [_, red, green, blue] = l.color.to_be_bytes();
                             let brightness = (red as u32 * 3 + green as u32 * 6 + blue as u32) / 10;
@@ -1237,7 +1244,7 @@ impl App {
                             (replies::Action::Copy, w - 25),
                         ] {
                             if action == replies::Action::Reply
-                                && (l.name.is_empty() || l.name.ends_with(" · local"))
+                                && (l.name.is_empty() || l.local_echo)
                             {
                                 continue;
                             }

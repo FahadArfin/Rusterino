@@ -95,6 +95,7 @@ pub struct Line {
     pub sub_months: u16,
     pub moderator: bool,
     pub subscriber: bool,
+    pub local_echo: bool,
     // Only newly received viewer messages participate in live suggestions.
     pub live: Option<(Instant, String)>,
     pub seq: u64,
@@ -105,6 +106,15 @@ pub struct Line {
     pub id: String,
 }
 impl Line {
+    pub fn outgoing_echo(name: &str, text: String) -> Self {
+        Self {
+            name: name.into(),
+            text,
+            local_echo: true,
+            ..Default::default()
+        }
+    }
+
     pub fn author_id(&self) -> &str {
         self.live
             .as_ref()
@@ -255,11 +265,7 @@ impl Session {
                 if !self.login.token.is_empty() {
                     ws.send(Message::text(msg.twitch(&self.room)))
                         .map_err(|_| "Send failed • reconnecting")?;
-                    self.emit(Event::Chat(Line {
-                        name: format!("{} · local", self.login.name),
-                        text: msg.text,
-                        ..Default::default()
-                    }))?;
+                    self.emit(Event::Chat(Line::outgoing_echo(&self.login.name, msg.text)))?;
                 }
             }
             let frame = match ws.read() {

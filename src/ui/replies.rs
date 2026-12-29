@@ -41,7 +41,7 @@ impl Reply {
             &l.sender_login
         };
         let name = name.trim_start_matches('@');
-        if name.is_empty() || name.chars().any(char::is_control) || l.name.ends_with(" · local") {
+        if name.is_empty() || name.chars().any(char::is_control) || l.local_echo {
             return None;
         }
         let parent = (site != Site::YouTube && valid_parent(&l.id)).then(|| l.id.clone());
@@ -255,6 +255,18 @@ pub(super) unsafe fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn outgoing_echo_keeps_the_plain_username_and_is_not_a_reply_target() {
+        let line = Line::outgoing_echo("viewer", "hello".into());
+        assert_eq!(line.name, "viewer");
+        assert_eq!(line.text, "hello");
+        assert!(line.live.is_none());
+        assert!(Reply::from_line(&line, Site::Twitch).is_none());
+        assert_eq!(
+            Range(Point(0, 0), Point(0, usize::MAX)).text([&line]),
+            "viewer: hello"
+        );
+    }
     #[test]
     fn personal_tags_require_an_exact_account() {
         let mut l = Line {

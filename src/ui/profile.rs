@@ -275,7 +275,7 @@ impl App {
         let Some(line) = room.visible().into_iter().find(|l| l.seq == seq) else {
             return false;
         };
-        if line.name.is_empty() || line.name.ends_with(" · local") {
+        if line.name.is_empty() || line.local_echo {
             return false;
         }
         let site = line.origin.unwrap_or(room.site);
