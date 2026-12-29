@@ -35,7 +35,68 @@ pub(super) unsafe fn after(input: HWND, m: u32, start: Option<usize>) {
     }
 }
 
+// Use the same boundaries for painting and deletion, even while art loads.
+fn inline_parts<'a>(
+    room: &'a Room,
+    library: &crate::library::Library,
+    word: &str,
+    mut visit: impl FnMut(usize, &str, Option<&'a Entry>),
+) {
+    if let Some(e) = room
+        .catalog
+        .items
+        .iter()
+        .find(|e| e.name == word && library.known(e))
+    {
+        visit(0, word, Some(e));
+    } else {
+        let mut offset = 0;
+        emoji::runs(word, |part, is_emoji| {
+            if is_emoji {
+                visit(offset, part, None);
+            }
+            offset += part.len();
+        });
+    }
+}
+
 impl App {
+    pub(super) unsafe fn backspace_inline(&mut self) -> bool {
+        let Some(room) = self.rooms.get(self.active) else {
+            return false;
+        };
+        let text = read(self.input);
+        let Some(caret) = completion::selection(self.input, &text).filter(|s| s.is_empty()) else {
+            return false;
+        };
+        let left = &text[..caret.start];
+        // Autocomplete puts the caret after one separator. Extra spaces
+        // remain ordinary text and take one keystroke each.
+        let end = left.strip_suffix(' ').unwrap_or(left).len();
+        let prefix = text[..end]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        if prefix.is_empty() {
+            return false;
+        }
+        let start = end - prefix.len();
+        // Include the suffix so a caret inside a longer code stays editable.
+        let word = text[start..].split_whitespace().next().unwrap_or_default();
+        let mut remove = None;
+        inline_parts(room, &self.library, word, |offset, part, _| {
+            if start + offset + part.len() == end {
+                remove = Some(start + offset..caret.start);
+            }
+        });
+        let Some(range) = remove else { return false };
+        completion::delete_range(self.input, &text, range);
+        self.completion = Default::default();
+        self.refresh_suggestions();
+        self.update();
+        true
+    }
+
     pub(super) fn take_paste(&mut self) {
         let text = PASTE.take();
         if !text.is_empty() {
@@ -139,20 +200,9 @@ impl App {
             count += 1;
         };
         for word in text.split_whitespace() {
-            if let Some(e) = room
-                .catalog
-                .items
-                .iter()
-                .find(|e| e.name == word && self.library.known(e))
-            {
-                draw(word, Some(e));
-            } else {
-                emoji::runs(word, |part, is_emoji| {
-                    if is_emoji {
-                        draw(part, None)
-                    }
-                });
-            }
+            inline_parts(room, &self.library, word, |_, part, entry| {
+                draw(part, entry)
+            });
         }
         RestoreDC(dc, saved);
         self.cache.dispatch();

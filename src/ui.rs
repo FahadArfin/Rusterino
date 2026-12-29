@@ -2109,6 +2109,9 @@ impl App {
                 return self.picker_key(k);
             }
         }
+        if !ctrl && k == 8 && focus == self.input && self.backspace_inline() {
+            return true;
+        }
         if !ctrl && !shift && matches!(k, 9 | 27 | 38 | 40) && self.suggestion_key(k) {
             return true;
         }

@@ -189,6 +189,31 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(a.draw_inline(dc), 0);
     assert_eq!(read(input), "pepeJam ");
     ReleaseDC(input, dc);
+    assert!(!a.backspace_inline());
+    SendMessageW(input, 0xb1, 0, 3);
+    assert!(!a.backspace_inline());
+    SendMessageW(input, 0xb1, 8, 8);
+    assert!(a.backspace_inline());
+    assert_eq!(read(input), "");
+    SendMessageW(input, WM_UNDO, 0, 0);
+    assert_eq!(read(input), "pepeJam ");
+    for (left, right, expected) in [
+        ("😄 pepeJam ", "tail", "😄 tail"),
+        ("pepeJam pepeJam", "", "pepeJam "),
+        ("hello😭👩‍💻", "!", "hello😭!"),
+        ("👍🏽 ", "", ""),
+    ] {
+        set(input, &format!("{left}{right}"));
+        let pos = left.encode_utf16().count();
+        SendMessageW(input, 0xb1, pos, pos as isize);
+        assert!(a.backspace_inline());
+        assert_eq!(read(input), expected);
+    }
+    for text in ["that ", "pepeJam  ", "pepeDance", "pepeJam!"] {
+        set(input, text);
+        SendMessageW(input, 0xb1, text.len(), text.len() as isize);
+        assert!(!a.backspace_inline());
+    }
     set(input, "pep");
     SendMessageW(input, 0xb1, 3, 3);
     assert!(a.key_with_modifiers(27, false, false));

@@ -58,18 +58,22 @@ pub(super) unsafe fn shortcut(input: HWND, key: u32) -> bool {
                 if range.is_empty() {
                     return true;
                 }
-                SendMessageW(
-                    input,
-                    EM_SETSEL,
-                    text[..range.start].encode_utf16().count(),
-                    text[..range.end].encode_utf16().count() as isize,
-                );
             }
-            SendMessageW(input, EM_REPLACESEL, 1, wide("").as_ptr() as isize);
+            delete_range(input, &text, range);
         }
         _ => return false,
     }
     true
+}
+
+pub(super) unsafe fn delete_range(input: HWND, text: &str, range: Bytes<usize>) {
+    SendMessageW(
+        input,
+        EM_SETSEL,
+        text[..range.start].encode_utf16().count(),
+        text[..range.end].encode_utf16().count() as isize,
+    );
+    SendMessageW(input, EM_REPLACESEL, 1, wide("").as_ptr() as isize);
 }
 
 pub(super) unsafe fn check_shortcuts(input: HWND) {
