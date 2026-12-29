@@ -95,7 +95,7 @@ impl Picker {
     }
 }
 
-unsafe fn image(
+pub(super) unsafe fn image(
     dc: HDC,
     cache: &mut Cache,
     emoji: &mut emoji::Cache,

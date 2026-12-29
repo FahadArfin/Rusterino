@@ -141,6 +141,36 @@ pub(super) unsafe fn check(a: &mut App) {
     assert!(a.refresh_suggestions());
     assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 6 - 6 - 4 * 36 + 10, 640, 640));
     assert_eq!(read(input), "😭 ");
+    set(input, "😄 PePe tail");
+    SendMessageW(input, 0xb1, 7, 7);
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
+    a.rooms[0].catalog.extend(vec![
+        entry("pepeJam", Provider::Seven, true),
+        entry("PepeWave", Provider::Twitch, false),
+    ]);
+    assert!(a.refresh_suggestions());
+    assert!(a.key_with_modifiers(40, false, false));
+    a.rooms[0]
+        .catalog
+        .extend(vec![entry("pepeDance", Provider::Seven, true)]);
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "😄 PepeWave tail");
+    assert!(!a.suggestions.visible());
+    assert!(a.complete_emote(false));
+    assert_eq!(read(input), "😄 pepeDance tail");
+    set(input, "pepe");
+    SendMessageW(input, 0xb1, 4, 4);
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "pepeDance ");
+    set(input, "pep");
+    SendMessageW(input, 0xb1, 3, 3);
+    assert!(a.key_with_modifiers(27, false, false));
+    a.rooms[0]
+        .catalog
+        .extend(vec![entry("pepeHappy", Provider::Seven, true)]);
+    assert!(!a.refresh_suggestions());
+    assert!(!a.suggestions.visible());
     set(input, "unmatched");
     a.refresh_suggestions();
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Entry};
 use std::{collections::HashSet, ops::Range as Bytes};
 
 const EM_GETSEL: u32 = 0xb0;
@@ -299,13 +299,46 @@ pub(super) struct Suggestions {
     token: Option<(Bytes<usize>, String)>,
     ids: Vec<usize>,
     selected: usize,
+    revision: Option<u64>,
+    dismissed: bool,
 }
 
-fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+fn current_word(text: &str, caret: Bytes<usize>) -> Option<&str> {
     if !caret.is_empty() || text[caret.end..].starts_with(|c: char| !c.is_whitespace()) {
         return None;
     }
-    let word = text[..caret.start].rsplit(char::is_whitespace).next()?;
+    text[..caret.start].rsplit(char::is_whitespace).next()
+}
+
+fn emote_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+    let word = current_word(text, caret.clone())?;
+    if !(3..=256).contains(&word.len())
+        || !word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
+    {
+        return None;
+    }
+    Some((
+        caret.start - word.len()..caret.start,
+        word.to_ascii_lowercase(),
+    ))
+}
+
+fn emote_matches(catalog: &Catalog, query: &str) -> Vec<usize> {
+    let mut ids = catalog.matches(query, None);
+    let mut seen = HashSet::new();
+    ids.retain(|&id| {
+        let name = &catalog.items[id].name;
+        valid(name) && seen.insert(name.as_str())
+    });
+    // The catalog already ranks prefixes above substrings and local above global.
+    ids.sort_by_key(|&id| !catalog.items[id].name.eq_ignore_ascii_case(query));
+    ids
+}
+
+fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+    let word = current_word(text, caret.clone())?;
     let query = word
         .strip_prefix(':')?
         .strip_suffix(':')
@@ -325,6 +358,23 @@ fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> 
 
 const ROW: i32 = 36;
 impl Suggestions {
+    fn entry<'a>(&self, room: Option<&'a Room>, row: usize) -> Option<&'a Entry> {
+        let id = *self.ids.get(row)?;
+        if let Some(revision) = self.revision {
+            let catalog = &room?.catalog;
+            if revision != catalog.revision {
+                return None;
+            }
+            catalog.items.get(id)
+        } else {
+            grid::EMOJI.get(id)
+        }
+    }
+    fn dismiss(&mut self) {
+        self.ids.clear();
+        self.dismissed = true;
+    }
+
     pub(super) fn visible(&self) -> bool {
         !self.ids.is_empty()
     }
@@ -357,23 +407,45 @@ impl App {
     }
 
     pub(super) unsafe fn refresh_suggestions(&mut self) -> bool {
+        let catalog = self.rooms.get(self.active).map(|room| &room.catalog);
+        let mut revision = None;
         let token = if self.can_suggest() && GetWindowTextLengthW(self.input) >= 3 {
             let text = read(self.input);
-            selection(self.input, &text).and_then(|caret| shortcode(&text, caret))
+            selection(self.input, &text).and_then(|caret| {
+                shortcode(&text, caret.clone()).or_else(|| {
+                    let word = emote_word(&text, caret)?;
+                    revision = Some(catalog?.revision);
+                    Some(word)
+                })
+            })
         } else {
             None
         };
         let menu = &mut self.suggestions;
-        if menu.token == token {
+        let same = menu.token == token && menu.revision.is_some() == revision.is_some();
+        if same && (menu.revision == revision || menu.dismissed) {
             return false;
         }
         let visible = menu.visible();
-        menu.selected = 0;
-        menu.ids.clear();
-        if let Some((_, query)) = &token {
-            menu.ids = grid::emoji_matches(query);
-            menu.ids.truncate(12);
-        }
+        let previous = if same {
+            menu.ids.get(menu.selected).copied()
+        } else {
+            None
+        };
+        menu.dismissed = false;
+        menu.revision = revision;
+        menu.ids = match (&token, revision, catalog) {
+            (Some((_, query)), Some(_), Some(catalog)) => emote_matches(catalog, query),
+            (Some((_, query)), None, _) => {
+                let mut ids = grid::emoji_matches(query);
+                ids.truncate(12);
+                ids
+            }
+            _ => Vec::new(),
+        };
+        menu.selected = previous
+            .and_then(|id| menu.ids.iter().position(|&i| i == id))
+            .unwrap_or(0);
         menu.token = token;
         visible || menu.visible()
     }
@@ -390,15 +462,21 @@ impl App {
         match k {
             38 => menu.selected = (menu.selected + n - 1) % n,
             40 => menu.selected = (menu.selected + 1) % n,
-            27 => menu.ids.clear(), // Keep the token so a timer cannot reopen it.
+            27 => menu.dismiss(), // Keep the token so a timer cannot reopen it.
             9 => {
-                let entry = &grid::EMOJI[menu.ids[menu.selected]];
+                let Some(entry) = menu.entry(self.rooms.get(self.active), menu.selected) else {
+                    return false;
+                };
                 let text = read(self.input);
-                let range = &menu.token.as_ref().unwrap().0;
-                if Edit::new(&text, range, &entry.name)
-                    .is_some_and(|edit| edit.apply(self.input, &text, range))
+                let (range, query) = menu.token.as_ref().unwrap();
+                if let Some(edit) = Edit::new(&text, range, &entry.name)
+                    && edit.apply(self.input, &text, range)
                 {
-                    self.completion = Default::default();
+                    self.completion.last = if menu.revision.is_some() {
+                        Some((query.clone(), edit))
+                    } else {
+                        None
+                    };
                     self.history.reset();
                     self.library.used(entry);
                     *menu = Default::default();
@@ -410,13 +488,28 @@ impl App {
         true
     }
 
+    pub(super) unsafe fn suggestion_wheel(&mut self, delta: i32) -> bool {
+        if !self.suggestions.visible() || !self.can_suggest() || delta == 0 {
+            return false;
+        }
+        let mut cursor = POINT::default();
+        let mut bounds = RECT::default();
+        GetCursorPos(&mut cursor);
+        ScreenToClient(self.hw, &mut cursor);
+        GetClientRect(self.hw, &mut bounds);
+        let (width, top, height, ..) = self.suggestions.layout(bounds.right, bounds.bottom);
+        (8..8 + width).contains(&cursor.x)
+            && (top..top + height).contains(&cursor.y)
+            && self.suggestion_key(if delta > 0 { 38 } else { 40 })
+    }
+
     pub(super) unsafe fn suggestion_click(&mut self, x: i32, y: i32, w: i32, h: i32) -> bool {
         if !self.suggestions.visible() || !self.can_suggest() {
             return false;
         }
         let (width, top, height, first, count) = self.suggestions.layout(w, h);
         if !(8..8 + width).contains(&x) || !(top..top + height).contains(&y) {
-            self.suggestions.ids.clear();
+            self.suggestions.dismiss();
             self.update();
             return false;
         }
@@ -439,7 +532,12 @@ impl App {
         }
         round(dc, 8, top, width, height, 10, 0x191a20, 0x42434d);
         SelectObject(dc, self.small);
-        label(dc, 22, top, 70, 34, "Emoji", WHITE, false);
+        let header = if menu.revision.is_some() {
+            format!("Emotes   {} / {}", menu.selected + 1, menu.ids.len())
+        } else {
+            "Emoji".into()
+        };
+        label(dc, 22, top, width - 230, 34, &header, WHITE, false);
         label(
             dc,
             8 + width - 213,
@@ -452,16 +550,40 @@ impl App {
         );
         for i in first..first + count {
             let y = top + 34 + (i - first) as i32 * ROW;
-            let name = &grid::EMOJI[menu.ids[i]].name;
-            let Some(e) = emojis::get(name) else { continue };
+            let Some(entry) = menu.entry(self.rooms.get(self.active), i) else {
+                continue;
+            };
+            let name = &entry.name;
             if i == menu.selected {
                 round(dc, 14, y, width - 12, ROW, 6, 0x303139, 0x303139);
                 rect(dc, 14, y + 6, 3, ROW - 12, ACCENT);
             }
             SelectObject(dc, self.body_font);
-            if !self.emoji.draw(dc, name, 24, y + 5, 26) {
-                label(dc, 22, y, 30, ROW, name, WHITE, true);
+            picker::image(
+                dc,
+                &mut self.cache,
+                &mut self.emoji,
+                entry,
+                37,
+                y + ROW / 2,
+                28,
+                &mut self.animating,
+            );
+            if menu.revision.is_some() {
+                label(dc, 62, y, width - 155, ROW, name, WHITE, false);
+                label(
+                    dc,
+                    width - 78,
+                    y,
+                    76,
+                    ROW,
+                    entry.provider.label(),
+                    MUTED,
+                    true,
+                );
+                continue;
             }
+            let Some(e) = emojis::get(name) else { continue };
             if let Some(code) = e.shortcodes().next() {
                 let split = (width / 2).min(212);
                 label(
@@ -506,4 +628,34 @@ fn only_complete_standalone_shortcodes() {
     assert!(shortcode(":cry", 1..4).is_none());
     assert!(shortcode(":crying", 4..4).is_none());
     assert_eq!(shortcode("hey :CRY:", 9..9), Some((4..9, "cry".into())));
+}
+
+#[test]
+fn emote_suggestions_rank_and_deduplicate_without_capping_results() {
+    use crate::catalog::Provider::*;
+    let mut catalog = Catalog::default();
+    let entry = |name: &str, provider| Entry {
+        name: name.into(),
+        provider,
+        url: format!("fixture:{name}"),
+        channel: provider == Seven,
+    };
+    catalog.extend(vec![
+        entry("widePepe", Seven),
+        entry("Pepe", Twitch),
+        entry("pepeJam", Seven),
+        entry("pepeJam", Twitch),
+    ]);
+    catalog.extend(
+        (0..20)
+            .map(|i| entry(&format!("pepeZ{i}"), Seven))
+            .collect(),
+    );
+    let ids = emote_matches(&catalog, "pepe");
+    assert_eq!(ids.len(), 23);
+    assert_eq!(&ids[..2], &[1, 2]);
+    assert_eq!(ids.last(), Some(&0));
+    for text in ["pe", "@pepe", "https://pepe", ":cry", "/pepe"] {
+        assert!(emote_word(text, text.len()..text.len()).is_none());
+    }
 }

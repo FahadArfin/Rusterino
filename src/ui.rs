@@ -2692,7 +2692,7 @@ pub unsafe fn run() {
                     a.picker_scroll(-d * 120)
                 } else if GetKeyState(17) < 0 {
                     a.zoom(a.size + d)
-                } else {
+                } else if !a.suggestion_wheel(d) {
                     a.scroll(a.prefs.wheel * d)
                 }
                 continue;
