@@ -3,6 +3,44 @@ use crate::{
     library::Library,
 };
 
+// One Unicode catalog for all channels, separate from network emote URLs.
+pub(super) static EMOJI: std::sync::LazyLock<Vec<crate::catalog::Entry>> =
+    std::sync::LazyLock::new(|| {
+        super::emoji::supported()
+            .map(|e| crate::catalog::Entry {
+                provider: Provider::Emoji,
+                name: e.as_str().into(),
+                url: String::new(),
+                channel: false,
+            })
+            .collect()
+    });
+
+fn aliases(emoji: &str) -> &'static str {
+    match emoji {
+        "😭" | "😢" | "😔" | "😞" | "☹️" => "sad tears crying",
+        "😂" | "🤣" => "laughing lol",
+        "😀" | "😃" | "😄" | "😊" | "🙂" => "happy smile",
+        "❤️" | "😍" | "🥰" => "love heart",
+        _ => "",
+    }
+}
+
+fn category(group: emojis::Group) -> &'static str {
+    use emojis::Group::*;
+    match group {
+        SmileysAndEmotion => "Smileys & emotion",
+        PeopleAndBody => "People & body",
+        AnimalsAndNature => "Animals & nature",
+        FoodAndDrink => "Food & drink",
+        TravelAndPlaces => "Travel & places",
+        Activities => "Activities",
+        Objects => "Objects",
+        Symbols => "Symbols",
+        Flags => "Flags",
+    }
+}
+
 const HEADER: i32 = 32;
 const CELL: i32 = 60;
 
@@ -41,6 +79,10 @@ impl Grid {
         if cols == 0 {
             return;
         }
+        if provider == Some(Provider::Emoji) {
+            self.emoji(library, query, cols);
+            return;
+        }
         let matches = catalog.matches(query, provider);
         if !query.trim().is_empty() {
             self.cells(&matches, cols);
@@ -60,6 +102,60 @@ impl Grid {
         let (local, global) = matches.split_at(split);
         self.section(&format!("{channel} • Channel emotes"), local, cols);
         self.section("Global emotes", global, cols);
+    }
+
+    fn emoji(&mut self, library: &Library, query: &str, cols: usize) {
+        let query = query.trim().trim_matches(':').to_lowercase();
+        if !query.is_empty() {
+            let mut matches = Vec::new();
+            for (i, entry) in EMOJI.iter().enumerate() {
+                let Some(emoji) = emojis::get(&entry.name) else {
+                    continue;
+                };
+                let name = emoji.name().to_lowercase();
+                let rank = if emoji.as_str() == query
+                    || name == query
+                    || emoji.shortcodes().any(|s| s == query)
+                {
+                    0
+                } else if name.starts_with(&query) {
+                    1
+                } else if query.split_whitespace().all(|term| {
+                    name.contains(term)
+                        || emoji.shortcodes().any(|s| s.contains(term))
+                        || aliases(emoji.as_str()).contains(term)
+                }) {
+                    2
+                } else {
+                    continue;
+                };
+                matches.push((rank, i));
+            }
+            matches.sort_unstable();
+            let ids: Vec<_> = matches.into_iter().map(|(_, i)| i).collect();
+            self.cells(&ids, cols);
+            return;
+        }
+        self.section("Favorites", &library.favorites(&EMOJI), cols);
+        self.section("Recently used", &library.recent(&EMOJI), cols);
+        let mut ids = Vec::new();
+        let mut previous = None;
+        for (i, entry) in EMOJI.iter().enumerate() {
+            let Some(e) = emojis::get(&entry.name) else {
+                continue;
+            };
+            if previous != Some(e.group()) {
+                if let Some(group) = previous {
+                    self.section(category(group), &ids, cols);
+                    ids.clear();
+                }
+                previous = Some(e.group());
+            }
+            ids.push(i);
+        }
+        if let Some(group) = previous {
+            self.section(category(group), &ids, cols);
+        }
     }
 
     fn section(&mut self, name: &str, items: &[usize], cols: usize) {
@@ -166,4 +262,42 @@ mod tests {
         grid.rebuild(&catalog, &lib, "", None, "abc", 0);
         assert!(grid.rows.is_empty());
     }
+}
+
+#[test]
+fn emoji_search_is_offline_and_independent_of_the_channel_catalog() {
+    let mut grid = Grid::default();
+    let lib = Library::default();
+    for (query, expected) in [
+        ("loudly crying", "😭"),
+        (":sob:", "😭"),
+        ("😂", "😂"),
+        ("thumbs up", "👍"),
+    ] {
+        grid.rebuild(
+            &Catalog::default(),
+            &lib,
+            query,
+            Some(Provider::Emoji),
+            "demo",
+            7,
+        );
+        assert_eq!(EMOJI[grid.hit(0, 0).unwrap()].name, expected);
+    }
+    grid.rebuild(
+        &Catalog::default(),
+        &lib,
+        "",
+        Some(Provider::Emoji),
+        "demo",
+        7,
+    );
+    assert_eq!(
+        grid.rows
+            .iter()
+            .filter(|r| matches!(r, Row::Heading { .. }))
+            .count(),
+        9
+    );
+    assert!(EMOJI.iter().all(|e| e.url.is_empty()));
 }

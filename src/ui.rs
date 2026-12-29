@@ -273,7 +273,7 @@ unsafe extern "system" fn composer_proc(
                     r.bottom,
                     match _id {
                         1 => s,
-                        2 => "Search emotes",
+                        2 => "Search emotes or emoji",
                         4 => "Find a setting   (Ctrl+F)",
                         _ => "Channel or live URL",
                     },

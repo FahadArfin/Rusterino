@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::Provider;
+use crate::catalog::{Entry, Provider};
 use grid::{Grid, Row};
 
 #[derive(Default)]
@@ -73,21 +73,52 @@ impl Panel {
 fn tabs_for(site: Site) -> &'static [Option<Provider>] {
     use Provider::*;
     match site {
-        Site::Twitch => &[None, Some(Twitch), Some(Seven), Some(Bttv), Some(Ffz)],
-        Site::Kick => &[None, Some(Kick)],
-        Site::YouTube => &[None, Some(YouTube)],
+        Site::Twitch => &[
+            None,
+            Some(Twitch),
+            Some(Seven),
+            Some(Bttv),
+            Some(Ffz),
+            Some(Emoji),
+        ],
+        Site::Kick => &[None, Some(Kick), Some(Emoji)],
+        Site::YouTube => &[None, Some(YouTube), Some(Emoji)],
     }
 }
+impl Picker {
+    fn items<'a>(&self, room: &'a Room) -> &'a [Entry] {
+        if self.provider == Some(Provider::Emoji) {
+            &grid::EMOJI
+        } else {
+            &room.catalog.items
+        }
+    }
+}
+
 unsafe fn image(
     dc: HDC,
     cache: &mut Cache,
-    url: &str,
+    emoji: &mut emoji::Cache,
+    entry: &Entry,
     cx: i32,
     cy: i32,
     size: i32,
     animate: &mut bool,
 ) {
-    if let Some(b) = cache.get(url) {
+    if entry.provider == Provider::Emoji {
+        if !emoji.draw(dc, &entry.name, cx - size / 2, cy - size / 2, size) {
+            label(
+                dc,
+                cx - size / 2,
+                cy - size / 2,
+                size,
+                size,
+                &entry.name,
+                WHITE,
+                true,
+            );
+        }
+    } else if let Some(b) = cache.get(&entry.url) {
         let max = b.w.max(b.h).max(1);
         let (w, h) = ((b.w * size / max).max(1), (b.h * size / max).max(1));
         icon(dc, b, cx - w / 2, cy - h / 2, w, h);
@@ -157,7 +188,10 @@ impl App {
             p.scroll = 0;
             p.dirty = true;
         }
-        if p.dirty || p.revision != room.catalog.revision || p.cols != panel.cols {
+        if p.dirty
+            || (p.provider != Some(Provider::Emoji) && p.revision != room.catalog.revision)
+            || p.cols != panel.cols
+        {
             p.cols = panel.cols;
             p.dirty = false;
             p.revision = room.catalog.revision;
@@ -188,7 +222,7 @@ impl App {
         if let Some(e) = self
             .rooms
             .get(self.active)
-            .and_then(|r| r.catalog.items.get(i))
+            .and_then(|r| self.picker.items(r).get(i))
         {
             self.library.toggle(e);
             self.picker.dirty = true;
@@ -201,7 +235,7 @@ impl App {
         let Some(e) = self
             .rooms
             .get(self.active)
-            .and_then(|r| r.catalog.items.get(i))
+            .and_then(|r| self.picker.items(r).get(i))
         else {
             return;
         };
@@ -256,7 +290,9 @@ impl App {
         let hit = g.hit(p, x, y);
         if p.hovered != hit {
             p.hovered = hit;
-            if let Some(e) = hit.and_then(|i| self.rooms.get(self.active)?.catalog.items.get(i)) {
+            if p.provider != Some(Provider::Emoji)
+                && let Some(e) = hit.and_then(|i| self.rooms.get(self.active)?.catalog.items.get(i))
+            {
                 self.cache.promote(&e.url);
             }
             if hit.is_some() {
@@ -350,6 +386,7 @@ impl App {
         };
         let g = Panel::new(w, h);
         let p = &mut self.picker;
+        let items = p.items(room);
         let (x, y, r) = (g.x, g.y, g.x + g.w);
         let surface = 0x111113;
         let edge = 0x444448;
@@ -384,7 +421,9 @@ impl App {
         let clip = SaveDC(dc);
         IntersectClipRect(dc, x + 3, g.top, r - 3, g.end);
         if p.grid.rows.is_empty() {
-            let msg = if !p.query.is_empty() {
+            let msg = if p.provider == Some(Provider::Emoji) {
+                "No matching emoji"
+            } else if !p.query.is_empty() {
                 "No matching emotes"
             } else if room.site == Site::YouTube {
                 "No YouTube emotes available"
@@ -412,13 +451,18 @@ impl App {
                         glyph::star(dc, x + 29, top + 17, 10, ACCENT, true)
                     } else if text == "Recently used" {
                         glyph::clock(dc, x + 29, top + 17, 10, light)
+                    } else if p.provider == Some(Provider::Emoji) {
+                        glyph::smile(dc, x + 29, top + 17, 10, light)
                     } else {
                         glyph::platform(dc, x + 29, top + 17, 10, room.site)
                     }
                     SelectObject(dc, self.small);
                     label(dc, x + 47, top + 1, g.w - 71, 31, text, light, false);
                 }
-                Row::Cells { y: offset, items } => {
+                Row::Cells {
+                    y: offset,
+                    items: ids,
+                } => {
                     let top = g.top + offset - p.scroll;
                     if top >= g.end {
                         break;
@@ -426,8 +470,8 @@ impl App {
                     if top + 60 <= g.top {
                         continue;
                     }
-                    for (col, &id) in items.iter().enumerate() {
-                        let Some(e) = room.catalog.items.get(id) else {
+                    for (col, &id) in ids.iter().enumerate() {
+                        let Some(e) = items.get(id) else {
                             continue;
                         };
                         let cx = x + 12 + col as i32 * g.cell + g.cell / 2;
@@ -435,7 +479,16 @@ impl App {
                         if p.hovered == Some(id) {
                             round(dc, cx - 28, cy - 28, 56, 56, 10, 0x402313, ACCENT)
                         }
-                        image(dc, &mut self.cache, &e.url, cx, cy, 44, &mut self.animating);
+                        image(
+                            dc,
+                            &mut self.cache,
+                            &mut self.emoji,
+                            e,
+                            cx,
+                            cy,
+                            44,
+                            &mut self.animating,
+                        );
                     }
                 }
             }
@@ -467,11 +520,12 @@ impl App {
         }
         rect(dc, x + 12, g.end, g.w - 24, 1, 0x5b5b60);
         let cy = (g.end + g.bottom) / 2;
-        if let Some(e) = p.preview.and_then(|id| room.catalog.items.get(id)) {
+        if let Some(e) = p.preview.and_then(|id| items.get(id)) {
             image(
                 dc,
                 &mut self.cache,
-                &e.url,
+                &mut self.emoji,
+                e,
                 x + 40,
                 cy,
                 (g.bottom - g.end - 12).min(48),
@@ -479,10 +533,15 @@ impl App {
             );
             SelectObject(dc, self.title_font);
             let mut extent = SIZE::default();
-            let name = wide(&e.name);
+            let title = if e.provider == Provider::Emoji {
+                emojis::get(&e.name).map_or(e.name.as_str(), |emoji| emoji.name())
+            } else {
+                &e.name
+            };
+            let name = wide(title);
             GetTextExtentPoint32W(dc, name.as_ptr(), name.len() as i32 - 1, &mut extent);
             let width = (extent.cx + 4).min(g.w - 210);
-            label(dc, x + 77, cy - 16, width, 32, &e.name, light, false);
+            label(dc, x + 77, cy - 16, width, 32, title, light, false);
             SelectObject(dc, self.small);
             let px = x + 87 + width;
             round(dc, px, cy - 13, 68, 26, 7, 0x27272a, 0x424245);

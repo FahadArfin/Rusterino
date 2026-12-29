@@ -100,5 +100,27 @@ pub(super) unsafe fn check(a: &mut App) {
     a.open_picker();
     a.favorite_emote(0);
     assert!(!a.library.favorite(&a.rooms[0].catalog.items[0]));
+    // Use the last tab's actual click target, then exercise the native EDIT
+    // selection, keep-open insertion and keyboard acceptance.
+    let top = (bounds.bottom - COMPOSER_HEIGHT - 8 - 506).max(91);
+    assert!(a.picker_click(bounds.right - 55, top + 77, false));
+    assert!(!visible(a).is_empty());
+    set(a.search, ":sob:");
+    a.refresh_picker();
+    let id = a.picker.grid.hit(0, 0).unwrap();
+    assert_eq!(grid::EMOJI[id].name, "😭");
+    a.favorite_emote(id);
+    assert!(a.library.favorite(&grid::EMOJI[id]));
+    set(input, "a replace b");
+    SendMessageW(input, 0xb1, 2, 9);
+    a.choose_emote(id, true);
+    assert!(a.picker.open);
+    assert_eq!(read(input), "a 😭 b");
+    set(a.search, "😂");
+    a.refresh_picker();
+    assert!(a.picker_key(13));
+    assert_eq!(read(input), "a 😭 😂 b");
+    assert_eq!(a.library.recent(&grid::EMOJI).len(), 2);
+    set(input, "unmatched");
     a.close_picker();
 }

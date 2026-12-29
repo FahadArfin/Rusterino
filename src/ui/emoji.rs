@@ -39,6 +39,43 @@ pub fn runs(word: &str, mut emit: impl FnMut(&str, bool)) {
     }
 }
 
+// Ask DirectWrite for glyph coverage without decoding an image per entry.
+pub(super) fn supported() -> impl Iterator<Item = &'static emojis::Emoji> {
+    let font = unsafe { system_font() };
+    emojis::iter().filter(move |e| {
+        font.as_ref().is_none_or(|font| {
+            e.as_str().chars().all(|ch| {
+                matches!(ch, '\u{fe0f}' | '\u{200d}' | '\u{e0020}'..='\u{e007f}')
+                    || unsafe { font.HasCharacter(ch as u32) }.is_ok_and(|has| has.as_bool())
+            })
+        })
+    })
+}
+
+unsafe fn system_font() -> Option<IDWriteFont> {
+    let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+    let mut fonts = None;
+    factory.GetSystemFontCollection(&mut fonts, false).ok()?;
+    let fonts = fonts?;
+    let mut index = 0;
+    let mut found = Default::default();
+    fonts
+        .FindFamilyName(w!("Segoe UI Emoji"), &mut index, &mut found)
+        .ok()?;
+    if !found.as_bool() {
+        return None;
+    }
+    fonts
+        .GetFontFamily(index)
+        .ok()?
+        .GetFirstMatchingFont(
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+        )
+        .ok()
+}
+
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -152,17 +189,17 @@ impl Renderer {
 #[derive(Default)]
 pub struct Cache {
     renderer: std::cell::OnceCell<Option<Renderer>>,
-    size: u32,
-    entries: VecDeque<(String, Option<Vec<u8>>)>,
+    entries: VecDeque<(String, u32, Option<Vec<u8>>)>,
 }
 
 impl Cache {
     unsafe fn get(&mut self, cluster: &str, size: u32) -> Option<&[u8]> {
-        if self.size != size {
-            self.entries.clear();
-            self.size = size;
-        }
-        let index = if let Some(i) = self.entries.iter().position(|(s, _)| s == cluster) {
+        // Chat and the picker draw at different sizes in the same frame.
+        let index = if let Some(i) = self
+            .entries
+            .iter()
+            .position(|(s, n, _)| *n == size && s == cluster)
+        {
             i
         } else {
             let renderer = self
@@ -173,10 +210,10 @@ impl Cache {
                 self.entries.pop_front();
             }
             self.entries
-                .push_back((cluster.into(), renderer.render(cluster, size)));
+                .push_back((cluster.into(), size, renderer.render(cluster, size)));
             self.entries.len() - 1
         };
-        self.entries[index].1.as_deref()
+        self.entries[index].2.as_deref()
     }
 
     pub unsafe fn draw(

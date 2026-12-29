@@ -9,6 +9,7 @@ pub enum Provider {
     Ffz,
     Kick,
     YouTube,
+    Emoji,
 }
 
 impl Provider {
@@ -20,6 +21,7 @@ impl Provider {
             Self::Ffz => "FFZ",
             Self::Kick => "Kick",
             Self::YouTube => "YouTube",
+            Self::Emoji => "Emoji",
         }
     }
 }
