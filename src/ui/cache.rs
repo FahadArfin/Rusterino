@@ -84,6 +84,18 @@ impl Cache {
         }
     }
 
+    pub(super) fn fixture_image(&mut self, url: &str) {
+        let frame = image::Frame::new(image::RgbaImage::from_pixel(
+            12,
+            12,
+            image::Rgba([255, 128, 0, 255]),
+        ));
+        let bitmap =
+            Bitmap::decode(image::Frames::new(Box::new(std::iter::once(Ok(frame))))).unwrap();
+        self.map.insert(url.into(), Some(bitmap));
+        self.last_seen.insert(url.into(), self.frame);
+    }
+
     pub(super) fn begin_frame(&mut self) {
         // Painting reissues the visible requests. A search or scroll never
         // leaves hundreds of obsolete thumbnails ahead of the new results.

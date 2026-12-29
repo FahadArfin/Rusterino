@@ -245,7 +245,7 @@ impl App {
         }
         self.completion = Default::default();
         self.history.reset();
-        self.library.used(e);
+        self.library.picked(&[e]);
         if !keep {
             self.close_picker()
         } else {
@@ -257,8 +257,11 @@ impl App {
         let Some(room) = self.rooms.get(self.active) else {
             return false;
         };
-        if let Some(i) = self.completion.complete(self.input, &room.catalog, reverse) {
-            self.library.used(&room.catalog.items[i]);
+        if let Some(i) = self
+            .completion
+            .complete(self.input, &room.catalog, &self.library, reverse)
+        {
+            self.library.picked(&[&room.catalog.items[i]]);
             self.history.reset();
             self.update();
             return true;

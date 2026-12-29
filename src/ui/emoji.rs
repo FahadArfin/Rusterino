@@ -193,7 +193,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    unsafe fn get(&mut self, cluster: &str, size: u32) -> Option<&[u8]> {
+    pub(super) unsafe fn get(&mut self, cluster: &str, size: u32) -> Option<&[u8]> {
         // Chat and the picker draw at different sizes in the same frame.
         let index = if let Some(i) = self
             .entries

@@ -67,6 +67,9 @@ pub(super) unsafe fn check(a: &mut App) {
 
     set(input, "😄 :pO");
     SendMessageW(input, 0xb1, 6, 6);
+    assert!(!a.complete_emote(false));
+    a.learn_paste("PogCat PogDog");
+    SendMessageW(input, 0xb1, 6, 6);
     for (reverse, expected) in [(false, "PogCat"), (false, "PogDog"), (true, "PogCat")] {
         assert!(a.complete_emote(reverse));
         assert_eq!(read(input).trim_end(), format!("😄 {expected}"));
@@ -122,6 +125,15 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(read(input), "a 😭 😂 b");
     assert_eq!(a.library.recent(&grid::EMOJI).len(), 2);
     a.close_picker();
+    set(input, ":smile");
+    SendMessageW(input, 0xb1, 6, 6);
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
+    // Exercise the native paste boundary without changing the user's clipboard.
+    let start = composer::before(input, WM_PASTE, 0);
+    SendMessageW(input, 0xc2, 1, wide(" 😢").as_ptr() as isize);
+    composer::after(input, WM_PASTE, start);
+    a.take_paste();
     set(input, "😄 :cry tail");
     SendMessageW(input, 0xb1, 7, 7);
     assert!(a.refresh_suggestions());
@@ -139,8 +151,12 @@ pub(super) unsafe fn check(a: &mut App) {
     set(input, ":cry");
     SendMessageW(input, 0xb1, 4, 4);
     assert!(a.refresh_suggestions());
-    assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 6 - 6 - 4 * 36 + 10, 640, 640));
+    assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 6 - 6 - 36 + 10, 640, 640));
     assert_eq!(read(input), "😭 ");
+    let dc = GetDC(input);
+    a.draw_inline(dc);
+    assert_eq!(read(input), "😭 ");
+    ReleaseDC(input, dc);
     set(input, "😄 PePe tail");
     SendMessageW(input, 0xb1, 7, 7);
     a.refresh_suggestions();
@@ -149,6 +165,9 @@ pub(super) unsafe fn check(a: &mut App) {
         entry("pepeJam", Provider::Seven, true),
         entry("PepeWave", Provider::Twitch, false),
     ]);
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
+    a.learn_paste("pepeJam PepeWave");
     assert!(a.refresh_suggestions());
     assert!(a.key_with_modifiers(40, false, false));
     a.rooms[0]
@@ -158,11 +177,18 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(read(input), "😄 PepeWave tail");
     assert!(!a.suggestions.visible());
     assert!(a.complete_emote(false));
-    assert_eq!(read(input), "😄 pepeDance tail");
+    assert_eq!(read(input), "😄 pepeJam tail");
     set(input, "pepe");
     SendMessageW(input, 0xb1, 4, 4);
     assert!(a.key_with_modifiers(9, false, false));
-    assert_eq!(read(input), "pepeDance ");
+    assert_eq!(read(input), "pepeJam ");
+    a.cache.fixture_image("fixture:pepeJam");
+    let dc = GetDC(input);
+    assert_eq!(a.draw_inline(dc), 1);
+    SendMessageW(input, 0xb1, 3, 3);
+    assert_eq!(a.draw_inline(dc), 0);
+    assert_eq!(read(input), "pepeJam ");
+    ReleaseDC(input, dc);
     set(input, "pep");
     SendMessageW(input, 0xb1, 3, 3);
     assert!(a.key_with_modifiers(27, false, false));

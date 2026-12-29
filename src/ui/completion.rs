@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog::{Catalog, Entry};
+use crate::library::Library;
 use std::{collections::HashSet, ops::Range as Bytes};
 
 const EM_GETSEL: u32 = 0xb0;
@@ -19,7 +20,7 @@ fn byte_index(text: &str, units: usize) -> Option<usize> {
     (pos == units).then_some(text.len())
 }
 
-unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> {
+pub(super) unsafe fn selection(input: HWND, text: &str) -> Option<Bytes<usize>> {
     let mut a = 0u32;
     let mut b = 0u32;
     SendMessageW(
@@ -175,6 +176,7 @@ impl Completion {
         &mut self,
         input: HWND,
         catalog: &Catalog,
+        library: &Library,
         reverse: bool,
     ) -> Option<usize> {
         let text = read(input);
@@ -207,7 +209,10 @@ impl Completion {
         let mut candidates = catalog.matches(&prefix, None);
         candidates.retain(|&i| {
             let name = &catalog.items[i].name;
-            valid(name) && name.to_lowercase().starts_with(&prefix) && seen.insert(name.as_str())
+            library.known(&catalog.items[i])
+                && valid(name)
+                && name.to_lowercase().starts_with(&prefix)
+                && seen.insert(name.as_str())
         });
         if reverse {
             candidates.reverse();
@@ -261,6 +266,8 @@ mod tests {
                 })
                 .collect(),
         );
+        let mut library = Library::default();
+        library.picked(&[&catalog.items[0], &catalog.items[1]]);
         let mut c = Completion::default();
         unsafe {
             let input = CreateWindowExW(
@@ -281,7 +288,7 @@ mod tests {
             set(input, "😄 :kA tail");
             SendMessageW(input, EM_SETSEL, 6, 6);
             for (reverse, name) in [(false, "Kappa"), (false, "Kappo"), (true, "Kappa")] {
-                let i = c.complete(input, &catalog, reverse).unwrap();
+                let i = c.complete(input, &catalog, &library, reverse).unwrap();
                 assert_eq!(catalog.items[i].name, name);
                 assert_eq!(read(input), format!("😄 {name} tail"));
             }
@@ -293,7 +300,7 @@ mod tests {
             assert_eq!(read(input), "😄 Kappo LUL Pog tail");
             set(input, "unmatched");
             SendMessageW(input, EM_SETSEL, 9, 9);
-            assert!(c.complete(input, &catalog, false).is_none());
+            assert!(c.complete(input, &catalog, &library, false).is_none());
             assert_eq!(read(input), "unmatched");
             DestroyWindow(input);
         }
@@ -464,12 +471,15 @@ fn emote_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)>
     ))
 }
 
-fn emote_matches(catalog: &Catalog, query: &str) -> Vec<usize> {
+fn emote_matches(catalog: &Catalog, library: &Library, query: &str) -> Vec<usize> {
     let mut ids = catalog.matches(query, None);
     let mut seen = HashSet::new();
     ids.retain(|&id| {
         let name = &catalog.items[id].name;
-        valid(name) && seen.insert(name.as_str())
+        valid(name)
+            && name.to_ascii_lowercase().starts_with(query)
+            && library.known(&catalog.items[id])
+            && seen.insert(name.as_str())
     });
     // The catalog already ranks prefixes above substrings and local above global.
     ids.sort_by_key(|&id| !catalog.items[id].name.eq_ignore_ascii_case(query));
@@ -619,9 +629,12 @@ impl App {
         menu.ids = match (&token, list, revision, catalog) {
             _ if mention.is_some() => Vec::new(),
             (Some((_, query)), Some(kind), _, _) => kind.matches(query, &self.prefs),
-            (Some((_, query)), None, Some(_), Some(catalog)) => emote_matches(catalog, query),
+            (Some((_, query)), None, Some(_), Some(catalog)) => {
+                emote_matches(catalog, &self.library, query)
+            }
             (Some((_, query)), None, None, _) => {
                 let mut ids = grid::emoji_matches(query);
+                ids.retain(|&id| self.library.known(&grid::EMOJI[id]));
                 ids.truncate(12);
                 ids
             }
@@ -679,7 +692,7 @@ impl App {
                     };
                     self.history.reset();
                     if let Some(entry) = entry {
-                        self.library.used(entry);
+                        self.library.picked(&[entry]);
                     }
                     let reason = menu.list == Some(commands::List::Reason);
                     *menu = Default::default();
@@ -932,10 +945,20 @@ fn emote_suggestions_rank_and_deduplicate_without_capping_results() {
             .map(|i| entry(&format!("pepeZ{i}"), Seven))
             .collect(),
     );
-    let ids = emote_matches(&catalog, "pepe");
-    assert_eq!(ids.len(), 23);
+    let mut lib = Library::default();
+    lib.used(&catalog.items[1]);
+    assert!(emote_matches(&catalog, &lib, "pepe").is_empty());
+    lib.picked(&catalog.items.iter().collect::<Vec<_>>());
+    let ids = emote_matches(&catalog, &lib, "pepe");
+    assert_eq!(ids.len(), 22);
     assert_eq!(&ids[..2], &[1, 2]);
-    assert_eq!(ids.last(), Some(&0));
+    assert!(!ids.contains(&0));
+    for name in ["NotATK", "pastaThat", "RoxyPotato"] {
+        let item = entry(name, Twitch);
+        lib.picked(&[&item]);
+        catalog.extend(vec![item]);
+    }
+    assert!(emote_matches(&catalog, &lib, "tat").is_empty());
     for text in ["pe", "@pepe", "https://pepe", ":cry", "/pepe"] {
         assert!(emote_word(text, text.len()..text.len()).is_none());
     }

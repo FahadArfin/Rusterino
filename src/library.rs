@@ -33,9 +33,20 @@ fn id(entry: &Entry) -> Id {
 pub struct Library {
     favorites: Vec<Id>,
     recent: Vec<Id>,
+    picked: Vec<Id>,
     // The default instance is memory-only for startup checks.
     #[serde(skip)]
     path: Option<PathBuf>,
+}
+
+fn remember(list: &mut Vec<Id>, key: Id) -> bool {
+    if list.first() == Some(&key) {
+        return false;
+    }
+    list.retain(|k| *k != key);
+    list.insert(0, key);
+    list.truncate(MAX_RECENT);
+    true
 }
 
 impl Library {
@@ -51,6 +62,7 @@ impl Library {
         for (list, limit) in [
             (&mut library.favorites, MAX_FAVORITES),
             (&mut library.recent, MAX_RECENT),
+            (&mut library.picked, MAX_RECENT),
         ] {
             let mut seen = HashSet::new();
             list.retain(|key| seen.insert(*key));
@@ -74,15 +86,28 @@ impl Library {
         }
     }
 
-    pub fn used(&mut self, entry: &Entry) {
-        let key = id(entry);
-        if self.recent.first() == Some(&key) {
-            return;
+    pub fn known(&self, entry: &Entry) -> bool {
+        !self.picked.is_empty() && self.picked.contains(&id(entry))
+    }
+
+    // Sending an ordinary word that happens to be an emote must not teach
+    // autocomplete. Only explicit selections and pasted artwork count.
+    pub fn picked(&mut self, entries: &[&Entry]) {
+        let mut changed = false;
+        for entry in entries {
+            let key = id(entry);
+            changed |= remember(&mut self.picked, key);
+            changed |= remember(&mut self.recent, key);
         }
-        self.recent.retain(|k| *k != key);
-        self.recent.insert(0, key);
-        self.recent.truncate(MAX_RECENT);
-        self.save();
+        if changed {
+            self.save();
+        }
+    }
+
+    pub fn used(&mut self, entry: &Entry) {
+        if remember(&mut self.recent, id(entry)) {
+            self.save();
+        }
     }
 
     pub fn toggle(&mut self, entry: &Entry) {
@@ -207,12 +232,13 @@ mod tests {
         assert!(lib.recent.is_empty());
         let mut e = entry(7);
         e.url.push_str("?private=secret");
-        lib.used(&e);
+        lib.picked(&[&e]);
         lib.toggle(&e);
         let data = fs::read_to_string(&path).unwrap();
         assert!(!data.contains("secret") && !data.contains("https"));
         let restored = Library::from_path(path.clone());
         assert!(restored.favorite(&entry(7)));
+        assert!(restored.known(&entry(7)));
         assert_eq!(restored.recent(&[entry(7)]), vec![0]);
         fs::remove_file(path).unwrap();
     }

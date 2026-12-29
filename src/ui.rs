@@ -3,6 +3,7 @@ mod cache;
 mod chrome;
 mod commands;
 mod completion;
+mod composer;
 mod emoji;
 mod glyph;
 mod grid;
@@ -254,7 +255,15 @@ unsafe extern "system" fn composer_proc(
     _data: usize,
 ) -> isize {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    let paste = if _id == 1 {
+        composer::before(input, m, w)
+    } else {
+        None
+    };
     let result = DefSubclassProc(input, m, w, l);
+    if _id == 1 {
+        composer::after(input, m, paste);
+    }
     if m == WM_PAINT && GetWindowTextLengthW(input) == 0 {
         let dc = GetDC(input);
         if _id == 1 && PREVIEW.with_borrow(|p| p.offered.is_some()) {
@@ -515,6 +524,7 @@ struct App {
     next_check: Option<Instant>,
     last_check: Option<settings::LastCheck>,
     checking: bool,
+    inline_waiting: bool,
     checked_this_session: bool,
     release: Option<crate::update::Release>,
     downloading: bool,
@@ -907,7 +917,11 @@ impl App {
                 }
             }
         }
-        let mut dirty = self.cache.tick() || self.animating;
+        let ready = self.cache.tick();
+        if ready && self.inline_waiting {
+            InvalidateRect(self.input, null(), 1);
+        }
+        let mut dirty = ready || self.animating;
         while let Ok(a) = self.account_rx.try_recv() {
             match a {
                 Account::Checked(result, manual, stamp) => {
@@ -2037,6 +2051,7 @@ impl App {
                     self.say("Too long to insert");
                     return;
                 }
+                self.learn_paste(&body);
                 self.history.remember(&body);
                 SetFocus(self.input);
                 SendMessageW(self.input, 0xc2, 1, wide(&body).as_ptr() as isize);
@@ -2379,6 +2394,7 @@ pub unsafe fn run() {
         card: None,
         thread: None,
         checking: false,
+        inline_waiting: false,
         checked_this_session: false,
         last_check: if testing {
             None
@@ -2517,9 +2533,18 @@ pub unsafe fn run() {
     SetTimer(hw, 1, 80, None);
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        a.take_paste();
         match msg.message {
+            WM_PAINT if msg.hwnd == input && GetWindowTextLengthW(input) > 0 => {
+                DispatchMessageW(&msg);
+                a.paint_inline();
+                continue;
+            }
             cache::IMAGE_READY if msg.hwnd == hw => {
                 if a.cache.tick() {
+                    if a.inline_waiting {
+                        InvalidateRect(input, null(), 1);
+                    }
                     a.update();
                 }
                 continue;

@@ -132,7 +132,7 @@ Click the **smiley** in the message field. The picker opens above your draft whi
 
 | To | Action |
 | --- | --- |
-| Complete an emoji in chat | Type a colon and at least two letters, such as `:cry`. Use ↑ or ↓ to choose, then **Tab** or click to insert. **Esc** dismisses suggestions. |
+| Complete an emoji in chat | To search emoji you’ve picked or pasted, type a colon and at least two letters, such as `:cry`. Use ↑ or ↓ to choose, then **Tab** or click to insert. **Esc** dismisses suggestions. |
 | Find an emoji | Select **Emoji** on any platform. Browse categories or search by name, shortcode (such as `:sob:`) or pasted emoji. Click or press **Enter** to insert it. **Shift+click** keeps the picker open. |
 | Find an emote | Search for any part of its name in **All**. In a Twitch channel, select **Twitch**, **7TV**, **BTTV** or **FFZ** to narrow the results. |
 | Preview | Hover over an emote to see its image, name and provider. Supported animations play within the memory budget. |
@@ -140,9 +140,9 @@ Click the **smiley** in the message field. The picker opens above your draft whi
 | Save a favorite | Right-click the emote or click the star in the preview. Repeat to remove it. |
 | Find a Twitch command | Type **/** at the start of a draft. Read the descriptions, then press **Tab** or click to insert the selected command. **Esc** closes the list. |
 | Mention someone | Type `@` for recent chatters in the channel you’re sending to. Filter by handle or display name, then use ↑ / ↓ and **Tab**, or click to insert. **Esc** dismisses the list. |
-| Complete an emote | Type three or more characters such as `pepe` to preview matching channel and global emotes. Use ↑ or ↓ to choose, **Tab** or click to insert, and **Esc** to dismiss. **Tab** and **Shift+Tab** cycle through matching prefixes after insertion. |
+| Complete an emote | For emotes you’ve picked or pasted, type a prefix of at least three characters such as `pepe` to preview matching channel and global emotes. Use ↑ or ↓ to choose, **Tab** or click to insert, and **Esc** to dismiss. **Tab** and **Shift+Tab** cycle through matching prefixes after insertion. |
 
-Selecting or completing an emote never sends the message. Review your draft and press **Enter** when ready. Some channel emotes require a subscription or other permissions even when their artwork is visible. Kick messages send emote names as text. We haven't verified how the official client displays those names after posting.
+The composer previews emotes and emoji inline. Move the caret inside an emote to edit its code. Suggestions remember the last 64 distinct picks and pastes locally, starting with this version. Use the picker to search the full catalog. Selecting or completing an emote never sends the message. Review your draft and press **Enter** when ready. Some channel emotes require a subscription or other permissions even when their artwork is visible. Kick messages send emote names as text. We haven't verified how the official client displays those names after posting.
 
 **Favorites** and **Recently used** show only emotes available in the current channel. Rusterino stores identifiers for up to 128 favorites and 64 recent emotes in `%LOCALAPPDATA%\Rusterino\emote-library.json`. The recent row shows up to seven matches.
 
