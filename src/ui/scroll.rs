@@ -46,7 +46,13 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
     assert!(a.rooms[a.active].scroll.moving());
     a.scroll(3);
     assert!(a.rooms[a.active].scroll.paused());
-    assert!(a.key(35));
+    // Shift+End belongs to the editor. Plain End resumes a paused chat.
+    SetFocus(a.input);
+    if GetFocus() == a.input {
+        assert!(!a.key_with_modifiers(VK_END as u32, false, true));
+        assert!(a.rooms[a.active].scroll.paused());
+    }
+    assert!(a.key(VK_END as u32));
     assert!(a.rooms[a.active].scroll.moving());
     ReleaseDC(a.hw, dc);
 }

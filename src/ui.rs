@@ -1776,7 +1776,13 @@ impl App {
         true
     }
     unsafe fn key(&mut self, k: u32) -> bool {
-        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        // The updater's hidden self-test synthesizes unmodified keys. Holding
+        // Shift in another window must not turn its End into Shift+End.
+        let ctrl = !self.testing && GetKeyState(VK_CONTROL as i32) < 0;
+        let shift = !self.testing && GetKeyState(VK_SHIFT as i32) < 0;
+        self.key_with_modifiers(k, ctrl, shift)
+    }
+    unsafe fn key_with_modifiers(&mut self, k: u32, ctrl: bool, shift: bool) -> bool {
         let focus = GetFocus();
         if self.card.is_some() && self.profile_key(k) {
             return true;
@@ -1842,10 +1848,7 @@ impl App {
                 SendMessageW(self.input, WM_PASTE, 0, 0);
             }
             (true, 38 | 40) if focus == self.input && !self.picker.open => self.step_reply(k == 38),
-            (false, 38 | 40)
-                if (focus == self.input || focus == self.hw)
-                    && GetKeyState(VK_SHIFT as i32) >= 0 =>
-            {
+            (false, 38 | 40) if (focus == self.input || focus == self.hw) && !shift => {
                 return self.recall(k == 38);
             }
             (_, 13) if focus == self.hw => {
@@ -1867,12 +1870,11 @@ impl App {
                 self.select((self.active + 1) % self.rooms.len())
             }
             (false, 9) => {
-                if focus == self.input && GetKeyState(VK_SHIFT as i32) >= 0 && self.accept_preview()
-                {
+                if focus == self.input && !shift && self.accept_preview() {
                     return true;
                 }
                 if focus == self.input && GetWindowTextLengthW(self.input) > 0 {
-                    self.complete_emote(GetKeyState(16) < 0);
+                    self.complete_emote(shift);
                 } else {
                     SetFocus(self.input);
                 }
@@ -1882,9 +1884,7 @@ impl App {
             (_, 35)
                 if focus == self.channel
                     || focus == self.search
-                    || (focus == self.input
-                        && (GetWindowTextLengthW(self.input) > 0
-                            || GetKeyState(VK_SHIFT as i32) < 0)) =>
+                    || (focus == self.input && (GetWindowTextLengthW(self.input) > 0 || shift)) =>
             {
                 return false;
             }
