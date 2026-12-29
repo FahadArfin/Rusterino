@@ -657,16 +657,16 @@ impl App {
                 (x..w - 16).contains(&px) && (y..y + ROW - 5).contains(&py)
             });
             let focused = self.panel.focus == Some(i) && GetFocus() != self.panel.find;
-            round(
-                dc,
-                x,
-                y,
-                w - x - 16,
-                ROW - 5,
-                10,
-                if hot { 0x24242a } else { 0x1c1c21 },
-                if focused { 0xb5683e } else { 0x29292f },
-            );
+            if focused || hot {
+                rect(
+                    dc,
+                    x + 3,
+                    y + 10,
+                    2,
+                    ROW - 25,
+                    if focused { ACCENT } else { 0x57575f },
+                );
+            }
             let action = self.control(key);
             let len = match action {
                 Choice(_) => 136,
