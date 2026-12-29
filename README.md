@@ -99,7 +99,7 @@ Hover over a badge beside a username to see its name. **Settings → Appearance 
 
 Click a sender’s **name** to open their profile. Click the **message text** for the usual Reply and Copy controls. The card shows recent messages from that account on the selected platform in this channel, newest first. Scroll with the wheel or arrow keys. Press **Esc** or click outside to close it.
 
-Use **Copy name**, **Copy ID** or **Reply** directly on the card. **View profile** opens the provider’s page. Availability depends on the message. When signed in, Twitch can supply a profile picture, creation date and follower count. Subscription months come from chat badges when supplied. Kick and YouTube details vary.
+Use the copy icons beside the name and ID, or choose **Reply** to respond in chat. **View profile** opens the provider’s page. Availability depends on the message. When signed in, Twitch can supply a profile picture, creation date and follower count. Subscription months come from chat badges when supplied. Kick and YouTube details vary.
 
 History is limited to messages still in this channel’s memory buffers. Deleted and expired messages disappear. Rusterino does not fetch a viewer’s entire chat history or save a separate transcript.
 

@@ -362,6 +362,9 @@ impl Bitmap {
     }
 }
 pub fn fetch(url: &str) -> Option<Bitmap> {
+    if let Some(photo) = url.strip_prefix("avatar:") {
+        return decode_image(&download(photo)?, true);
+    }
     // Share one high-resolution thumbnail between chat and the picker.
     let larger = [
         ("/1x.webp", "/2x.webp"),
@@ -380,18 +383,22 @@ pub fn fetch(url: &str) -> Option<Bitmap> {
         .or_else(|| fetch_exact(url))
 }
 fn fetch_exact(url: &str) -> Option<Bitmap> {
-    let data = HTTP
-        .get(url)
+    decode(&download(url)?)
+}
+fn download(url: &str) -> Option<Vec<u8>> {
+    HTTP.get(url)
         .call()
         .ok()?
         .body_mut()
         .with_config()
         .limit(1_000_000)
         .read_to_vec()
-        .ok()?;
-    decode(&data)
+        .ok()
 }
 fn decode(data: &[u8]) -> Option<Bitmap> {
+    decode_image(data, false)
+}
+fn decode_image(data: &[u8], photo: bool) -> Option<Bitmap> {
     let mut r = image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()?;
@@ -399,6 +406,15 @@ fn decode(data: &[u8]) -> Option<Bitmap> {
     limits.max_image_width = Some(512);
     limits.max_image_height = Some(512);
     limits.max_alloc = Some(8_000_000);
+    if photo {
+        // One static, square avatar at the largest profile display size.
+        r.limits(limits);
+        return Some(Bitmap::new(r.decode().ok()?.resize_to_fill(
+            108,
+            108,
+            image::imageops::FilterType::Triangle,
+        )));
+    }
     if r.format() == Some(image::ImageFormat::Gif) {
         let mut gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).ok()?;
         gif.set_limits(limits.clone()).ok()?;
@@ -433,6 +449,17 @@ fn pixels(img: image::DynamicImage) -> Vec<u8> {
         }
     }
     pixels
+}
+
+#[test]
+fn profile_photo_has_separate_pixel_budget() {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(200, 200)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    let photo = decode_image(data.get_ref(), true).unwrap();
+    assert_eq!((photo.w, photo.h), (108, 108));
+    assert_eq!(decode(data.get_ref()).unwrap().h, 48);
 }
 
 #[test]

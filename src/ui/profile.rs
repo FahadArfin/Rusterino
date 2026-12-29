@@ -25,7 +25,7 @@ fn avatar(site: Site, raw: &str) -> String {
                 .any(|base| host == *base || host.ends_with(&format!(".{base}")))
         })
     {
-        raw.into()
+        format!("avatar:{raw}")
     } else {
         String::new()
     }
@@ -117,7 +117,58 @@ fn handle(l: &Line) -> &str {
         &l.sender_login
     }
 }
+
+struct Layout {
+    button_y: i32,
+    button_h: i32,
+    history: i32,
+    diameter: i32,
+}
+impl Layout {
+    fn new(h: i32) -> Self {
+        if h < 405 {
+            Self {
+                button_y: 96,
+                button_h: 28,
+                history: 158,
+                diameter: 76,
+            }
+        } else {
+            Self {
+                button_y: 142,
+                button_h: 32,
+                history: 222,
+                diameter: 112,
+            }
+        }
+    }
+    fn desired(&self, rows: i32) -> i32 {
+        (self.history + rows.max(34) + 12).min(520)
+    }
+}
+
+unsafe fn measure(dc: HDC, text: &str) -> i32 {
+    let bytes = wide(text);
+    let mut size = SIZE::default();
+    GetTextExtentPoint32W(dc, bytes.as_ptr(), bytes.len() as i32 - 1, &mut size);
+    size.cx
+}
+
+fn joined(date: &str) -> String {
+    const MONTH: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match (
+        date.get(..4),
+        date.get(5..7).and_then(|m| m.parse::<usize>().ok()),
+    ) {
+        (Some(year), Some(m @ 1..=12)) => format!("Joined {} {year}", MONTH[m - 1]),
+        _ => format!("Joined {date}"),
+    }
+}
+
 pub(super) struct Card {
+    copy_targets: [Option<(i32, i32)>; 2],
     site: Site,
     channel: String,
     id: String,
@@ -153,7 +204,11 @@ impl Card {
         }
         if l.subscriber {
             roles.push(if l.sub_months > 0 {
-                format!("Subscriber · {} mo", l.sub_months)
+                format!(
+                    "Subscriber · {} month{}",
+                    l.sub_months,
+                    if l.sub_months == 1 { "" } else { "s" }
+                )
             } else if site == Site::YouTube {
                 "Member".into()
             } else {
@@ -161,6 +216,7 @@ impl Card {
             });
         }
         Self {
+            copy_targets: [None; 2],
             site,
             channel: room.name.clone(),
             link: profile_url(site, &login, &id),
@@ -257,8 +313,8 @@ impl Card {
         l.author_id().is_empty() && handle(l).eq_ignore_ascii_case(&self.login)
     }
     fn bounds(&self, w: i32, h: i32) -> (i32, i32, i32, i32) {
-        let width = (w - 24).clamp(1, 466);
-        let height = (h - 120).clamp(1, self.desired_height.clamp(210, 476));
+        let width = (w - 24).clamp(1, 480);
+        let height = (h - 120).clamp(1, self.desired_height.max(Layout::new(h).desired(0)));
         let x = (self.x - 30).clamp(12, (w - width - 12).max(12));
         let y = (self.y - height / 2).clamp(38, (h - height - 80).max(38));
         (x, y, width, height)
@@ -316,40 +372,44 @@ impl App {
         let Some(card) = &mut self.card else { return };
         let (left, top, width, height) = card.bounds(w, h);
         let (dx, dy) = (x - left, y - top);
+        let layout = Layout::new(h);
+        let copy = card
+            .copy_targets
+            .iter()
+            .position(|p| p.is_some_and(|(cx, cy)| (dx - cx).abs() <= 11 && (dy - cy).abs() <= 10));
         if !(0..width).contains(&dx) || !(0..height).contains(&dy) || (dx >= width - 40 && dy < 40)
         {
             self.card = None;
             SetFocus(self.input);
-        } else if (83..115).contains(&dy) {
-            match dx {
-                14..=123 | 130..=219 => {
-                    let name = dx < 130;
-                    let text = if name { &card.login } else { &card.id };
-                    if !text.is_empty() {
-                        let msg = if selection::copy(self.hw, text) {
-                            "Copied"
-                        } else {
-                            "Clipboard busy"
-                        };
-                        card.feedback = Some((msg, Instant::now()));
-                    }
-                }
-                226..=315 => {
-                    let seq = card.seq;
+        } else if let Some(index) = copy {
+            let text = if index == 0 { &card.login } else { &card.id };
+            let msg = if selection::copy(self.hw, text) {
+                "Copied"
+            } else {
+                "Clipboard busy"
+            };
+            card.feedback = Some((msg, Instant::now()));
+        } else if (layout.button_y..layout.button_y + layout.button_h).contains(&dy) {
+            if (20..width / 2 - 5).contains(&dx) {
+                let seq = card.seq;
+                if self.rooms[self.active]
+                    .visible()
+                    .iter()
+                    .any(|l| l.seq == seq)
+                {
                     self.card = None;
                     self.start_reply(seq);
                 }
-                _ if dx >= width - 128 && dx < width - 14 => {
-                    if let Some(url) = &card.link
-                        && let Err(err) = auth::open(url)
-                    {
-                        card.feedback = Some((err, Instant::now()));
-                    }
-                }
-                _ => {}
+            } else if (width / 2 + 5..width - 20).contains(&dx)
+                && let Some(url) = &card.link
+                && let Err(err) = auth::open(url)
+            {
+                card.feedback = Some((err, Instant::now()));
             }
-        } else if dx >= width - 18 && dy >= 145 {
-            card.scroll = ((dy - 145) * card.max / (height - 155).max(1)).min(card.max);
+        } else if dx >= width - 18 && dy >= layout.history {
+            card.scroll = ((dy - layout.history) as i64 * card.max as i64
+                / (height - layout.history - 12).max(1) as i64)
+                .min(card.max as i64) as i32;
         }
         self.update();
     }
@@ -375,8 +435,9 @@ impl App {
             .collect();
         let count = rows.len();
         let can_reply = rows.iter().any(|l| l.seq == c.seq);
+        let layout = Layout::new(h);
         if c.desired_height == 0 {
-            c.desired_height = 155 + count.min(9) as i32 * 37;
+            c.desired_height = layout.desired(count.min(9) as i32 * 31);
         }
         let (x, y, width, height) = c.bounds(w, h);
         if c.layout_width != width || c.heights.len() > source.limit * 2 {
@@ -384,10 +445,14 @@ impl App {
             c.layout_width = width;
         }
         let right = x + width;
-        let bottom = y + height - 10;
-        let top = y + 145;
+        let bottom = y + height - 12;
+        let top = y + layout.history;
         let saved = SaveDC(dc);
-        let small = font(14, false);
+        let compact = layout.diameter < 100;
+        let small = font(if compact { 14 } else { 15 }, false);
+        let strong = font(16, true);
+        let heading = font(if compact { 21 } else { 30 }, true);
+        let symbols = face(16, false, "Segoe MDL2 Assets");
         let muted = 0xaeb2c1;
         let accent = COLORS[c.site as usize];
         let hot = |left: i32, top: i32, w: i32, h: i32| {
@@ -395,28 +460,42 @@ impl App {
                 (left..left + w).contains(&px) && (top..top + h).contains(&py)
             })
         };
-        round(dc, x + 3, y + 4, width, height, 15, 0x060608, 0x060608);
-        round(dc, x, y, width, height, 15, 0x17181e, 0x50525e);
-        round(dc, x + 16, y + 13, 58, 58, 29, 0x30313d, 0x444652);
+        round(dc, x + 2, y + 4, width, height, 17, 0x060608, 0x060608);
+        round(dc, x, y, width, height, 17, 0x121116, 0x52515e);
+        let d = layout.diameter;
+        let ax = x + 20;
+        let ay = y + (layout.button_y - d) / 2;
+        round(dc, ax, ay, d, d, d / 2, accent, accent);
+        round(dc, ax + 2, ay + 2, d - 4, d - 4, d / 2, 0x292438, 0x292438);
         if !c.details.avatar.is_empty()
             && let Some(b) = self.cache.get(&c.details.avatar)
         {
-            let clip = CreateEllipticRgn(x + 16, y + 13, x + 74, y + 71);
+            let clip = CreateEllipticRgn(ax + 2, ay + 2, ax + d - 2, ay + d - 2);
             let old = SaveDC(dc);
             ExtSelectClipRgn(dc, clip, RGN_AND);
-            icon(dc, b, x + 16, y + 13, 58, 58);
+            icon(dc, b, ax + 2, ay + 2, d - 4, d - 4);
             RestoreDC(dc, old);
             DeleteObject(clip);
         } else {
-            glyph::user(dc, x + 45, y + 42, 18, accent);
+            let mono = font(d / 2, true);
+            let prev = SelectObject(dc, mono);
+            label(
+                dc,
+                ax,
+                ay,
+                d,
+                d,
+                &c.name.chars().take(1).collect::<String>().to_uppercase(),
+                accent,
+                true,
+            );
+            SelectObject(dc, prev);
+            DeleteObject(mono);
         }
-        glyph::platform(dc, x + 96, y + 24, 9, c.site);
-        SelectObject(dc, self.title_font);
-        label(dc, x + 113, y + 9, width - 160, 28, &c.name, WHITE, false);
         glyph::close(
             dc,
-            right - 21,
-            y + 21,
+            right - 23,
+            y + 22,
             8,
             if hot(right - 40, y, 40, 40) {
                 WHITE
@@ -424,87 +503,168 @@ impl App {
                 muted
             },
         );
-        SelectObject(dc, small);
-        let mut meta = vec![];
-        if !c.id.is_empty() {
-            meta.push(format!("ID {}", c.id));
-        }
-        if let Some(n) = c.details.followers {
-            meta.push(format!("{} followers", crate::metrics::compact(n)));
-        }
-        if !c.details.created.is_empty() {
-            meta.push(format!("Joined {}", c.details.created));
-        }
-        if meta.is_empty() {
-            meta.push(format!("{:?} · #{}", c.site, c.channel));
-        }
+        let info = ax + d + 16;
+        let has_stats = c.details.followers.is_some() || !c.details.created.is_empty();
+        let line = if compact { 19 } else { 26 };
+        let name_h = if compact { 26 } else { 38 };
+        let lines = 1 + i32::from(!c.id.is_empty()) + i32::from(has_stats);
+        let name_top = y + (layout.button_y - name_h - lines * line) / 2;
+        SelectObject(dc, heading);
+        let name_w = measure(dc, &c.name).min(right - info - 100);
         label(
             dc,
-            x + 86,
-            y + 35,
-            width - 100,
-            20,
-            &meta.join("   ·   "),
-            muted,
+            info,
+            name_top,
+            name_w + 2,
+            name_h,
+            &c.name,
+            WHITE,
             false,
         );
-        let role = if !c.role.is_empty() {
-            c.role.clone()
-        } else if c.rx.is_some() {
-            "Loading profile…".into()
-        } else {
-            format!("@{}", c.login)
-        };
-        label(dc, x + 86, y + 55, width - 100, 20, &role, accent, false);
-        for (offset, len, text, enabled) in [
-            (14, 110, "Copy name", true),
-            (130, 90, "Copy ID", !c.id.is_empty()),
-            (226, 90, "Reply", can_reply),
-            (width - 128, 114, "View profile", c.link.is_some()),
-        ] {
-            let over = enabled && hot(x + offset, y + 83, len, 32);
-            let fill = if over { 0x40424e } else { 0x262730 };
-            round(
+        let cy = name_top + name_h / 2;
+        glyph::platform(dc, info + name_w + 20, cy, 10, c.site);
+        c.copy_targets = [Some((info + name_w + 48 - x, cy - y)), None];
+        let mut row = name_top + name_h;
+        SelectObject(dc, small);
+        if !c.id.is_empty() {
+            let id = format!("ID {}", c.id);
+            let len = measure(dc, &id).min(right - info - 72);
+            label(dc, info, row, len + 2, line, &id, muted, false);
+            c.copy_targets[1] = Some((info + len + 18 - x, row + line / 2 - y));
+            row += line;
+        }
+        for (dx, dy) in c.copy_targets.into_iter().flatten() {
+            glyph::copy(
                 dc,
-                x + offset,
-                y + 83,
-                len,
-                32,
+                x + dx,
+                y + dy,
                 8,
-                fill,
-                if over { accent } else { 0x393b46 },
-            );
-            let tint = if enabled { WHITE } else { 0x818290 };
-            let inset = if offset < 316 { 22 } else { 0 };
-            if offset == 226 {
-                glyph::reply(dc, x + offset + 17, y + 99, 9, tint);
-            } else if offset < 226 {
-                glyph::copy(dc, x + offset + 17, y + 99, 8, tint);
-            }
-            label(
-                dc,
-                x + offset + inset,
-                y + 83,
-                len - inset,
-                32,
-                text,
-                tint,
-                true,
+                if hot(x + dx - 11, y + dy - 10, 23, 21) {
+                    WHITE
+                } else {
+                    0xc3c1ce
+                },
             );
         }
-        let title = format!("Recent messages  ·  {count}   /   #{}", source.name);
-        label(dc, x + 16, y + 117, width - 140, 26, &title, muted, false);
+        if !c.role.is_empty() {
+            glyph::star(dc, info + 9, row + line / 2, 8, accent, true);
+            label(
+                dc,
+                info + 24,
+                row,
+                right - info - 40,
+                line,
+                &c.role,
+                accent,
+                false,
+            );
+        } else {
+            let sub = if c.rx.is_some() && !has_stats {
+                "Loading profile…".into()
+            } else if c.login != c.name {
+                format!("@{}", c.login)
+            } else {
+                format!("{:?}  ·  #{}", c.site, c.channel)
+            };
+            label(dc, info, row, right - info - 20, line, &sub, accent, false);
+        }
+        row += line;
+        let mut stat = info;
+        if let Some(n) = c.details.followers {
+            glyph::people(dc, stat + 9, row + line / 2, 9, 0xd2cfdb);
+            stat += 25;
+            SelectObject(dc, strong);
+            let num = crate::metrics::compact(n).to_uppercase();
+            let len = measure(dc, &num);
+            label(dc, stat, row, len + 2, line, &num, WHITE, false);
+            stat += len + 5;
+            SelectObject(dc, small);
+            let word = if n == 1 { "follower" } else { "followers" };
+            label(dc, stat, row, 74, line, word, 0xd2cfdb, false);
+            stat += measure(dc, word) + 10;
+        }
+        if !c.details.created.is_empty() {
+            if stat != info {
+                label(dc, stat, row, 16, line, "·", muted, true);
+                stat += 24;
+            }
+            SelectObject(dc, symbols);
+            label(dc, stat, row, 20, line, "\u{e787}", 0xd2cfdb, true);
+            SelectObject(dc, small);
+            label(
+                dc,
+                stat + 25,
+                row,
+                right - stat - 39,
+                line,
+                &joined(&c.details.created),
+                0xd2cfdb,
+                false,
+            );
+        }
+        let by = y + layout.button_y;
+        let bh = layout.button_h;
+        for (left, end, text, enabled) in [
+            (ax, x + width / 2 - 5, "Reply", can_reply),
+            (
+                x + width / 2 + 5,
+                right - 20,
+                "View profile",
+                c.link.is_some(),
+            ),
+        ] {
+            let primary = left == ax;
+            let over = enabled && hot(left, by, end - left, bh);
+            let (fill, border, tint) = if !enabled {
+                (0x222128, 0x34333b, 0x83818c)
+            } else if primary {
+                let color = if over { 0xd5baff } else { 0xc09afa };
+                (color, color, 0x191024)
+            } else if over {
+                (0x393742, 0x64616f, WHITE)
+            } else {
+                (0x292831, 0x474550, WHITE)
+            };
+            round(dc, left, by, end - left, bh, 9, fill, border);
+            SelectObject(dc, strong);
+            let len = measure(dc, text);
+            let start = (end + left - len - 24) / 2;
+            if primary {
+                glyph::reply(dc, start + 9, by + bh / 2, 9, tint);
+            } else {
+                SelectObject(dc, symbols);
+                label(dc, start, by, 18, bh, "\u{e8a7}", tint, true);
+                SelectObject(dc, strong);
+            }
+            label(dc, start + 24, by, len + 2, bh, text, tint, false);
+        }
+        let divider = by + bh + if compact { 6 } else { 15 };
+        rect(dc, ax, divider, width - 40, 1, 0x41404b);
+        let title = "Recent messages";
+        SelectObject(dc, strong);
+        let len = measure(dc, title);
         label(
             dc,
-            right - 121,
-            y + 117,
-            111,
-            26,
-            c.feedback.map_or("Newest first", |t| t.0),
-            if c.feedback.is_some() { ACCENT } else { muted },
-            true,
+            ax,
+            divider + 1,
+            len + 2,
+            top - divider - 1,
+            title,
+            WHITE,
+            false,
         );
-        rect(dc, x + 14, top - 1, width - 28, 1, 0x393b46);
+        SelectObject(dc, small);
+        let summary = format!("·   {count}   /   #{}", source.name);
+        label(
+            dc,
+            ax + len + 12,
+            divider + 1,
+            right - ax - len - 32,
+            top - divider - 1,
+            c.feedback.map_or(summary.as_str(), |t| t.0),
+            if c.feedback.is_some() { accent } else { muted },
+            false,
+        );
         IntersectClipRect(dc, x + 12, top, right - 14, bottom);
         if count == 0 {
             label(
@@ -519,7 +679,7 @@ impl App {
             );
         }
         let mut cursor = top - c.scroll;
-        let text_x = x + 81;
+        let text_x = x + 89;
         let newest = rows.first().map_or(0, |l| l.seq);
         for l in rows {
             // Avoid measuring every offscreen message on each animation frame.
@@ -530,7 +690,7 @@ impl App {
                 continue;
             }
             let start = cursor;
-            cursor += 7;
+            cursor += 4;
             if start + 34 >= top && start < bottom {
                 SelectObject(dc, small);
                 let ago = match l.live.as_ref().map(|(t, _)| t.elapsed().as_secs()) {
@@ -540,10 +700,16 @@ impl App {
                     Some(n @ 60..=3599) => format!("{}m ago", n / 60),
                     Some(n) => format!("{}h ago", n / 3600),
                 };
-                label(dc, x + 16, cursor, 64, 23, &ago, muted, false);
+                label(dc, ax, cursor, 64, 23, &ago, muted, false);
+            }
+            SelectObject(dc, strong);
+            let author = format!("{}:", l.name);
+            let len = measure(dc, &author).min(128);
+            if cursor + 24 > top && cursor < bottom {
+                label(dc, text_x, cursor, len + 2, 23, &author, 0x69e8c3, false);
             }
             SelectObject(dc, self.body_font);
-            let mut pen = text_x;
+            let mut pen = text_x + len + 6;
             for word in l.text.split_whitespace() {
                 let url = self
                     .prefs
@@ -614,7 +780,7 @@ impl App {
                 }
                 pen += ww + 5;
             }
-            cursor += 30;
+            cursor += 27;
             let measured = cursor - start;
             c.heights.insert(l.seq, measured);
             if c.scroll > 0 && c.newest > 0 && l.seq > c.newest {
@@ -622,14 +788,11 @@ impl App {
                 cursor -= measured;
                 self.animating = true;
             }
-            if cursor > top && cursor < bottom {
-                rect(dc, x + 16, cursor - 1, width - 36, 1, 0x282931);
-            }
         }
         c.newest = newest;
         let full = cursor - top + c.scroll;
-        if (full + 155).clamp(210, 476) != c.desired_height {
-            c.desired_height = (full + 155).clamp(210, 476);
+        if layout.desired(full) != c.desired_height {
+            c.desired_height = layout.desired(full);
             self.animating = true;
         }
         let view = (bottom - top).max(1);
@@ -639,6 +802,9 @@ impl App {
             self.animating = true;
         }
         RestoreDC(dc, saved);
+        DeleteObject(strong);
+        DeleteObject(heading);
+        DeleteObject(symbols);
         DeleteObject(small);
         if c.max > 0 {
             let thumb = (view * view / full).max(12);
@@ -668,6 +834,8 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
     a.paint(dc, w, h);
     let card = a.card.as_ref().unwrap();
     assert_eq!(card.name, "viewer");
+    assert!(card.copy_targets[0].is_some());
+    assert_eq!(card.copy_targets[1].is_some(), !card.id.is_empty());
     assert_eq!(
         a.rooms[0].lines.iter().filter(|l| card.matches(l)).count(),
         2
@@ -681,7 +849,7 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
     assert!(a.show_profile(1, 25, 150));
     a.paint(dc, w, h);
     let (x, y, _, _) = a.card.as_ref().unwrap().bounds(w, h);
-    a.profile_click(x + 270, y + 95, w, h);
+    a.profile_click(x + 110, y + Layout::new(h).button_y + 12, w, h);
     assert!(a.card.is_none());
     assert_eq!(a.rooms[0].reply.as_ref().unwrap().seq, 1);
     a.cancel_reply();
@@ -692,6 +860,17 @@ pub(super) unsafe fn check(a: &mut App, w: i32, h: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_sizes_and_dates() {
+        for h in [320, 400, 405, 680] {
+            let layout = Layout::new(h);
+            assert!(layout.button_y + layout.button_h < layout.history);
+            assert!(layout.history + 12 + 30 <= h - 120);
+            assert!(layout.desired(10000) <= 520);
+        }
+        assert_eq!(joined("2018-07-10"), "Joined Jul 2018");
+        assert_eq!(joined("2018-00-10"), "Joined 2018-00-10");
+    }
     #[test]
     fn separate_ids_and_platforms() {
         let mut room = Room::with_channels(
