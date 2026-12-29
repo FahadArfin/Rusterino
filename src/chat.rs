@@ -92,6 +92,7 @@ pub struct Parent {
 #[derive(Default)]
 pub struct Line {
     pub parent: Option<Box<Parent>>,
+    pub thread_root: Option<Box<str>>,
     pub timed_out: bool,
     pub origin: Option<Site>,
     pub reply_login: String,
@@ -642,6 +643,10 @@ pub(crate) fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
         })
         .take(140)
         .collect();
+        let root = tag(tags, "reply-thread-parent-msg-id");
+        if valid_parent(root) {
+            l.thread_root = Some(root.into());
+        }
         l.parent = Some(Box::new(Parent {
             id: parent_id.into(),
             snippet,

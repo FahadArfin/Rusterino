@@ -141,7 +141,10 @@ impl App {
         if !older && current.is_none() {
             return;
         }
-        let rows = room.visible();
+        let rows = self
+            .thread
+            .as_ref()
+            .map_or_else(|| room.visible(), |t| t.rows(room));
         let eligible = |line: &&&Line| {
             line.origin.unwrap_or(room.site) == room.site
                 && Reply::from_line(line, room.site).is_some()
@@ -181,7 +184,9 @@ impl App {
         };
         if r.site != site {
             let combined = r.combined;
+            let thread = self.thread.take();
             self.show_source(self.active, site);
+            self.thread = thread;
             self.rooms[self.active].combined = combined;
             self.rooms[self.active].placeholder();
         }
@@ -407,6 +412,7 @@ mod tests {
 }
 
 pub(super) struct Context {
+    pub thread_button: bool,
     pub seq: u64,
     pub top: i32,
     pub height: i32,
@@ -425,6 +431,12 @@ impl Context {
         if hot {
             rect(dc, 10, y, w - 20, h, 0x20222a);
         }
+        let w = if self.thread_button {
+            label(dc, w - 80, y, 68, h, "Thread", 0x93bfff, true);
+            w - 74
+        } else {
+            w
+        };
         glyph::reply(dc, 23, y + h / 2, 8, muted);
         let handle = if line.reply_login.is_empty() {
             "original message".into()
@@ -545,10 +557,42 @@ pub(super) unsafe fn check_context(a: &mut App) {
     let dc = GetDC(a.hw);
     a.paint(dc, 640, 340);
     let top = a.contexts[0].top;
+    a.click(a.width() - 40, top + 10);
+    assert_eq!(a.thread.as_ref().unwrap().rows(&a.rooms[0]).len(), 2);
+    line(
+        &format!("reply-parent-msg-id={id};reply-parent-user-login=Mira;color=#56d1ff"),
+        "Sky",
+        "@Mira The timing was perfect.",
+    );
+    line(
+        &format!(
+            "reply-parent-msg-id=10000000-cb67-427a-baa8-82f9b0fcd05f;reply-thread-parent-msg-id={id};reply-parent-user-login=Luna;reply-parent-msg-body=I\\scaught\\sthe\\sreplay!;color=#9ef198"
+        ),
+        "Jay",
+        "@Luna Can you share the clip?",
+    );
+    a.rooms[0].tick(false);
+    a.paint(dc, 640, 340);
+    assert_eq!(a.thread.as_ref().unwrap().rows(&a.rooms[0]).len(), 4);
+    assert_eq!(a.contexts.len(), 1);
+    a.paint(dc, 480, 270);
+    a.scroll(-1);
+    assert!(a.thread.as_ref().unwrap().scroll > 0);
+    assert!(a.key(27));
+    assert!(a.thread.is_none());
+    a.paint(dc, 640, 460);
+    let top = a.contexts.last().unwrap().top;
     a.click(80, top + 10);
     assert_eq!(a.rooms[0].scroll.target, Some(original));
     a.paint(dc, 640, 340);
     assert!(a.selection.spans.iter().any(|s| s.point.0 == original));
     assert!(a.rooms[0].scroll.paused());
+    let paused = a.rooms[0].scroll.offset;
+    a.open_thread(original);
+    a.paint(dc, 640, 340);
+    assert!(a.thread.is_some());
+    a.click(18, chrome::HEIGHT + 20);
+    assert!(a.thread.is_none());
+    assert_eq!(a.rooms[0].scroll.offset, paused);
     ReleaseDC(a.hw, dc);
 }

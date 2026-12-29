@@ -14,6 +14,7 @@ mod scroll;
 mod settings;
 mod spam;
 mod tabs;
+mod threads;
 use crate::{
     auth,
     chat::*,
@@ -405,6 +406,9 @@ impl Room {
                             .chain(self.held.iter().rev())
                             .find(|m| m.id == parent.id)
                     {
+                        if l.thread_root.is_none() {
+                            l.thread_root = original.thread_root.clone();
+                        }
                         if l.reply_login.is_empty() {
                             l.reply_login = if original.sender_login.is_empty() {
                                 &original.name
@@ -414,6 +418,11 @@ impl Room {
                             .clone();
                         }
                         parent.snippet = original.text.chars().take(140).collect();
+                    }
+                    if l.thread_root.is_none()
+                        && let Some(parent) = &l.parent
+                    {
+                        l.thread_root = Some(parent.id.as_str().into());
                     }
                     self.lines.push_back(l);
                     if self.lines.len() > self.limit {
@@ -486,6 +495,7 @@ enum Account {
 }
 struct App {
     card: Option<profile::Card>,
+    thread: Option<threads::View>,
     prefs: settings::Prefs,
     panel: settings::Panel,
     pacing: pacing::Settings,
@@ -569,6 +579,7 @@ impl App {
     }
     unsafe fn select(&mut self, i: usize) {
         self.card = None;
+        self.thread = None;
         self.hover_since = None;
         self.completion = Default::default();
         self.link_to = None;
@@ -994,7 +1005,7 @@ impl App {
             self.refresh_picker();
         }
         let now = Instant::now();
-        let hovering = self.hover_pause(now);
+        let hovering = self.thread.is_none() && self.hover_pause(now);
         if let Some(room) = self.rooms.get_mut(self.active) {
             dirty |= room.pace(self.pacing.mode, hovering, now);
         }
@@ -1014,7 +1025,13 @@ impl App {
         }
     }
     fn chat_top(&self) -> i32 {
-        if self.joining { 94 } else { chrome::HEIGHT + 4 }
+        if self.joining {
+            94
+        } else if self.thread.is_some() {
+            threads::TOP
+        } else {
+            chrome::HEIGHT + 4
+        }
     }
     unsafe fn width(&self) -> i32 {
         let mut r = RECT::default();
@@ -1076,7 +1093,16 @@ impl App {
         self.message_buttons.clear();
         self.contexts.clear();
         if let Some(r) = self.rooms.get_mut(self.active) {
-            if r.visible_len() == 0 {
+            let in_thread = self.thread.is_some();
+            let thread_rows = self.thread.as_ref().map(|t| {
+                let rows = t.filter(Room::timeline(
+                    &r.held, &r.lines, &r.linked, r.combined, r.limit,
+                ));
+                SelectObject(dc, self.small);
+                t.header(dc, w, &rows);
+                rows
+            });
+            if !in_thread && r.visible_len() == 0 {
                 label(dc, 16, h / 2 - 34, w - 32, 32, &r.status, WHITE, true);
                 label(
                     dc,
@@ -1091,7 +1117,11 @@ impl App {
             }
             let saved = SaveDC(dc);
             let edge = h - COMPOSER_HEIGHT;
-            let banner = if r.scroll.paused() { scroll::BANNER } else { 0 };
+            let banner = if !in_thread && r.scroll.paused() {
+                scroll::BANNER
+            } else {
+                0
+            };
             IntersectClipRect(dc, 0, chat_top, w, edge);
             let mut bottom = edge - 5;
             if banner > 0
@@ -1110,17 +1140,22 @@ impl App {
                 Range(Point(id, 1), Point(end, usize::MAX)) if id == end => Some(id),
                 _ => None,
             });
-            let mixed = r
-                .combined
+            let mixed = (!in_thread && r.combined)
                 .then(|| Room::timeline(&r.held, &r.lines, &r.linked, true, r.limit));
-            let single = (!r.combined)
+            let single = (!in_thread && !r.combined)
                 .then(|| r.held.iter().chain(&r.lines).filter(|l| !l.collapsed))
                 .into_iter()
                 .flatten();
+            let mut cursor = chat_top + 6 - self.thread.as_ref().map_or(0, |t| t.scroll);
             for l in single
                 .chain(mixed.into_iter().flatten())
                 .rev()
-                .skip(r.scroll.offset as usize)
+                .skip(if in_thread {
+                    0
+                } else {
+                    r.scroll.offset as usize
+                })
+                .chain(thread_rows.into_iter().flatten())
             {
                 let source = l.origin.unwrap_or(r.site);
                 let source_room = r.source(source).unwrap();
@@ -1208,8 +1243,19 @@ impl App {
                 for word in l.text.split_whitespace().take(500) {
                     add(word, false)
                 }
-                let height =
-                    layout[row].0 + layout[row].1 + 6 + if l.parent.is_some() { 23 } else { 0 };
+                let context =
+                    l.parent.is_some() && !self.thread.as_ref().is_some_and(|t| t.direct(l));
+                let height = layout[row].0 + layout[row].1 + 6 + if context { 23 } else { 0 };
+                if in_thread {
+                    if cursor + height > chat_top {
+                        rows.push((l, cursor, height, spans, personal, fallback, layout));
+                    }
+                    cursor += height;
+                    if cursor > edge {
+                        break;
+                    }
+                    continue;
+                }
                 if rows.len() < r.glide.pending {
                     added += height
                 }
@@ -1224,13 +1270,21 @@ impl App {
                 }
             }
             let now = Instant::now();
+            if let Some(t) = &mut self.thread {
+                t.more = cursor > edge;
+                if !t.more && t.scroll > 0 && cursor < edge {
+                    t.scroll = (t.scroll - (edge - cursor)).max(0);
+                    self.animating = true;
+                }
+                r.glide = Glide::default();
+            }
             if r.glide.pending > 0 {
                 r.glide.push(added, cap, now)
             }
             if self.selection.anchor.is_none() {
                 self.frozen_shift = r.glide.position(now)
             }
-            let shift = self.frozen_shift;
+            let shift = if in_thread { 0 } else { self.frozen_shift };
             for (l, base, height, spans, personal, fallback, layout) in rows {
                 let lineh = layout[0].1;
                 let bottom = base + shift;
@@ -1238,7 +1292,9 @@ impl App {
                     continue;
                 }
                 let selected = picked == Some(l.seq);
-                if r.scroll.target == Some(l.seq) {
+                if (!in_thread && r.scroll.target == Some(l.seq))
+                    || self.thread.as_ref().is_some_and(|t| t.original(l))
+                {
                     rect(dc, 0, bottom, w, height, 0x243244);
                     rect(dc, 4, bottom, 3, height, 0x8fc7ff);
                 } else if selected {
@@ -1258,20 +1314,22 @@ impl App {
                 }
                 let row_top = bottom;
                 let row_height = height;
-                let (bottom, height) = if l.parent.is_some() {
-                    let context = replies::Context {
-                        seq: l.seq,
-                        top: bottom,
-                        height: 23,
+                let (bottom, height) =
+                    if l.parent.is_some() && !self.thread.as_ref().is_some_and(|t| t.direct(l)) {
+                        let context = replies::Context {
+                            seq: l.seq,
+                            top: bottom,
+                            height: 23,
+                            thread_button: !in_thread,
+                        };
+                        let hot = self.pointer.is_some_and(|(x, y)| context.hit(x, y));
+                        SelectObject(dc, self.body_font);
+                        context.draw(dc, w, l, r.source(l.origin.unwrap_or(r.site)).unwrap(), hot);
+                        self.contexts.push(context);
+                        (bottom + 23, height - 23)
+                    } else {
+                        (bottom, height)
                     };
-                    let hot = self.pointer.is_some_and(|(x, y)| context.hit(x, y));
-                    SelectObject(dc, self.body_font);
-                    context.draw(dc, w, l, r.source(l.origin.unwrap_or(r.site)).unwrap(), hot);
-                    self.contexts.push(context);
-                    (bottom + 23, height - 23)
-                } else {
-                    (bottom, height)
-                };
                 let mut bx = 14;
                 if r.combined {
                     glyph::platform(
@@ -1453,12 +1511,13 @@ impl App {
                         }
                     }
                 }
-                if bottom < chat_top {
+                if !in_thread && bottom < chat_top {
                     break;
                 }
             }
             RestoreDC(dc, saved);
-            if !self.picker.open
+            if !in_thread
+                && !self.picker.open
                 && let Some(progress) = r.scroll.progress(now)
             {
                 rect(
@@ -1506,10 +1565,11 @@ impl App {
         SelectObject(dc, self.small);
         let notice = &self.notice;
         if !notice.is_empty() && !self.picker.open {
-            let h = if self
-                .rooms
-                .get(self.active)
-                .is_some_and(|r| r.scroll.paused())
+            let h = if self.thread.is_none()
+                && self
+                    .rooms
+                    .get(self.active)
+                    .is_some_and(|r| r.scroll.paused())
             {
                 h - scroll::BANNER
             } else {
@@ -1633,6 +1693,10 @@ impl App {
             return;
         }
         if y < self.chat_top() {
+            if self.thread.is_some() {
+                self.set_thread(None);
+                return;
+            }
             if self.joining {
                 if x < 126 {
                     let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 82);
@@ -1669,10 +1733,11 @@ impl App {
             }
             return;
         }
-        let paused = self
-            .rooms
-            .get(self.active)
-            .is_some_and(|r| r.scroll.paused());
+        let paused = self.thread.is_none()
+            && self
+                .rooms
+                .get(self.active)
+                .is_some_and(|r| r.scroll.paused());
         if paused && y >= h - COMPOSER_HEIGHT - scroll::BANNER {
             self.resume_live();
             return;
@@ -1684,7 +1749,12 @@ impl App {
             return;
         }
         if let Some(context) = self.contexts.iter().find(|c| c.hit(x, y)) {
+            if context.thread_button && x >= w - 80 {
+                self.open_thread(context.seq);
+                return;
+            }
             if self.rooms[self.active].jump_to_parent(context.seq) {
+                self.thread = None;
                 self.selection = Selection::default();
                 self.notice.clear();
                 self.hover_since = None;
@@ -1728,6 +1798,7 @@ impl App {
     }
     unsafe fn start_join(&mut self) {
         self.card = None;
+        self.thread = None;
         self.close_picker();
         self.link_to = None;
         self.joining = true;
@@ -1775,7 +1846,13 @@ impl App {
             return;
         }
         if let Some(r) = self.rooms.get_mut(self.active) {
-            r.scroll_by(d, Instant::now());
+            if let Some(t) = &mut self.thread {
+                if d > 0 || t.more {
+                    t.scroll = (t.scroll - d * 24).max(0);
+                }
+            } else {
+                r.scroll_by(d, Instant::now());
+            }
             self.update()
         }
     }
@@ -1791,7 +1868,11 @@ impl App {
         if let Some(range) = self.selection.range
             && let Some(room) = self.rooms.get(self.active)
         {
-            self.selection.text = range.text(room.visible());
+            self.selection.text = range.text(
+                self.thread
+                    .as_ref()
+                    .map_or_else(|| room.visible(), |t| t.rows(room)),
+            );
             self.history.remember(&self.selection.text);
         }
         self.update();
@@ -1813,10 +1894,11 @@ impl App {
         if !(self.chat_top()..bounds.bottom - COMPOSER_HEIGHT).contains(&y) {
             return;
         }
-        if self
-            .rooms
-            .get(self.active)
-            .is_some_and(|r| r.scroll.paused())
+        if self.thread.is_none()
+            && self
+                .rooms
+                .get(self.active)
+                .is_some_and(|r| r.scroll.paused())
             && y >= bounds.bottom - COMPOSER_HEIGHT - scroll::BANNER
         {
             return;
@@ -1837,11 +1919,20 @@ impl App {
         if self.selection.range.is_some_and(|a| a.contains(p)) && !self.selection.text.is_empty() {
             items.push("Copy selection".into())
         }
+        let view_thread = self.thread.is_none() && threads::View::new(r, p.0).is_some();
+        let thread_choice = items.len() + 1;
+        if view_thread {
+            items.push("View thread".into());
+        }
         let spam = r.spam_action(p.0);
         if let Some(action) = &spam {
             items.push(action.label());
         }
         let choice = self.menu(&items, x, y);
+        if view_thread && choice == thread_choice {
+            self.open_thread(p.0);
+            return;
+        }
         if choice == items.len()
             && let Some(action) = spam
         {
@@ -1928,6 +2019,10 @@ impl App {
             self.cancel_join();
             return true;
         }
+        if k == 27 && self.thread.is_some() {
+            self.set_thread(None);
+            return true;
+        }
         if k == 27 && self.cancel_reply() {
             return true;
         }
@@ -2003,6 +2098,7 @@ impl App {
             {
                 return false;
             }
+            (_, 35) if self.thread.is_some() => return false,
             (_, 35)
                 if self
                     .rooms
@@ -2177,6 +2273,7 @@ pub unsafe fn run() {
     windows_sys::Win32::UI::Shell::SetWindowSubclass(find, Some(composer_proc), 4, 0);
     let mut a = Box::new(App {
         card: None,
+        thread: None,
         prefs: if testing {
             Default::default()
         } else {
