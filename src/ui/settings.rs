@@ -3,6 +3,87 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct LastCheck {
+    at: u64,
+    failed: bool,
+}
+impl LastCheck {
+    pub(super) fn load() -> Option<Self> {
+        serde_json::from_slice(&fs::read(auth::dir().join("last-update-check.json")).ok()?).ok()
+    }
+    pub(super) fn record(failed: bool, testing: bool) -> Self {
+        let stamp = Self {
+            at: auth::now(),
+            failed,
+        };
+        if !testing && let Ok(bytes) = serde_json::to_vec(&stamp) {
+            let _ = fs::write(auth::dir().join("last-update-check.json"), bytes);
+        }
+        stamp
+    }
+}
+
+fn local_time(seconds: u64) -> Option<SYSTEMTIME> {
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = seconds
+        .checked_add(11_644_473_600)?
+        .checked_mul(10_000_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        (FileTimeToSystemTime(&ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) != 0)
+            .then_some(local)
+    }
+}
+
+fn check_time(seconds: u64, today: &SYSTEMTIME) -> String {
+    let Some(t) = local_time(seconds) else {
+        return "Unavailable".into();
+    };
+    let date = if (t.wYear, t.wMonth, t.wDay) == (today.wYear, today.wMonth, today.wDay) {
+        "Today".into()
+    } else {
+        format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+    };
+    format!(
+        "{date}  {}:{:02} {}",
+        (t.wHour + 11) % 12 + 1,
+        t.wMinute,
+        if t.wHour < 12 { "AM" } else { "PM" }
+    )
+}
+
+impl App {
+    fn update_times(&self, now: Instant, wall: std::time::SystemTime) -> (String, String) {
+        let epoch = std::time::UNIX_EPOCH;
+        let seconds = wall.duration_since(epoch).unwrap_or_default().as_secs();
+        let today = local_time(seconds).unwrap_or_default();
+        let last = match &self.last_check {
+            None => "Never".into(),
+            Some(check) => check_time(check.at, &today),
+        };
+        let next = match self.next_check {
+            Some(due) if due <= now => "Due now".into(),
+            Some(due) => check_time(
+                (wall + (due - now))
+                    .duration_since(epoch)
+                    .unwrap_or_default()
+                    .as_secs(),
+                &today,
+            ),
+            None if self.prefs.update_checks == Schedule::Startup => "Next launch".into(),
+            None => "Manual only".into(),
+        };
+        (last, next)
+    }
+}
+
 pub(super) const DEFAULT_LIMIT: usize = 350;
 const LIMITS: [usize; 5] = [100, 200, DEFAULT_LIMIT, 500, 1000];
 // Zero selects automatic sizing. Fixed values are heights in pixels.
@@ -350,6 +431,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
 ];
 const TOP: i32 = 136;
 const ROW: i32 = 64;
+fn row_height(key: Item) -> i32 {
+    if key == Updates { ROW + 48 } else { ROW }
+}
+fn row_offset(rows: &[usize], index: usize) -> i32 {
+    rows[..index].iter().map(|&i| row_height(ITEMS[i].1)).sum()
+}
 const FOOT: i32 = 52;
 fn left(w: i32) -> i32 {
     if w < 600 { 148 } else { 174 }
@@ -533,6 +620,7 @@ impl Dropdown {
 
 pub(super) struct Panel {
     pub open: bool,
+    clock_minute: u64,
     find: HWND,
     editor: HWND,
     editing: Option<Item>,
@@ -548,6 +636,7 @@ impl Panel {
     pub fn new(find: HWND, editor: HWND) -> Self {
         Self {
             open: false,
+            clock_minute: 0,
             find,
             editor,
             editing: None,
@@ -571,6 +660,14 @@ impl Panel {
             1,
         );
     }
+    pub(super) fn clock_changed(&mut self) -> bool {
+        let minute = auth::now() / 60;
+        if minute == self.clock_minute {
+            return false;
+        }
+        self.clock_minute = minute;
+        self.page == Application || !self.query.is_empty()
+    }
     unsafe fn rows(&mut self) -> Vec<usize> {
         let query = read(self.find);
         if self.query != query {
@@ -581,14 +678,14 @@ impl Panel {
         }
         results(self.page, &self.query)
     }
-    fn max_scroll(&self, count: usize, h: i32) -> i32 {
+    fn max_scroll(&self, rows: &[usize], h: i32) -> i32 {
         let extra = match self.page {
             _ if !self.query.trim().is_empty() => 0,
             Appearance => 216,
             Buffers => 68,
             _ => 0,
         };
-        (count as i32 * ROW + extra - (h - FOOT - TOP)).max(0)
+        (row_offset(rows, rows.len()) + extra - (h - FOOT - TOP)).max(0)
     }
 }
 
@@ -684,12 +781,16 @@ impl App {
             Reasons | Durations => Button("Edit"),
             Api => Button("Open"),
             Reconnect => Button("Reconnect"),
-            Updates => Button("Check now"),
+            Updates => Button(if self.checking {
+                "Checking…"
+            } else {
+                "Check now"
+            }),
         }
     }
-    unsafe fn activate(&mut self, key: Item, row: usize, w: i32, h: i32) {
+    unsafe fn activate(&mut self, key: Item, offset: i32, w: i32, h: i32) {
         if let Choice(current) = self.control(key) {
-            let y = TOP + row as i32 * ROW - self.panel.scroll;
+            let y = TOP + offset - self.panel.scroll;
             self.panel.dropdown = Some(Dropdown::new(key, current, y, w, h));
             self.update();
         } else {
@@ -743,7 +844,11 @@ impl App {
                     room.set_limit(p.limit);
                 }
             }
-            LoginTo(_) | Moderation | Api | Reconnect | Updates => {
+            Updates => {
+                self.check(true);
+                return;
+            }
+            LoginTo(_) | Moderation | Api | Reconnect => {
                 if let LoginTo(i) = key
                     && !self.logins[i].token.is_empty()
                 {
@@ -774,7 +879,7 @@ impl App {
                             self.say("Join a channel first");
                         }
                     }
-                    Updates => self.check(true),
+
                     _ => unreachable!(),
                 }
                 return;
@@ -848,9 +953,9 @@ impl App {
         }
         let mut r = RECT::default();
         GetClientRect(self.hw, &mut r);
-        let count = self.panel.rows().len();
+        let rows = self.panel.rows();
         self.panel.scroll =
-            (self.panel.scroll + delta).clamp(0, self.panel.max_scroll(count, r.bottom));
+            (self.panel.scroll + delta).clamp(0, self.panel.max_scroll(&rows, r.bottom));
         self.update()
     }
     pub(super) unsafe fn panel_key(&mut self, k: u32, ctrl: bool) -> bool {
@@ -921,12 +1026,12 @@ impl App {
                 SetFocus(self.hw);
                 let mut r = RECT::default();
                 GetClientRect(self.hw, &mut r);
-                let y = i as i32 * ROW;
+                let y = row_offset(&rows, i);
                 self.panel.scroll = self
                     .panel
                     .scroll
                     .min(y)
-                    .max(y + ROW - (r.bottom - FOOT - TOP))
+                    .max(y + row_height(ITEMS[rows[i]].1) - (r.bottom - FOOT - TOP))
                     .max(0);
             }
             13 | 32 if self.panel.focus.is_some() && GetFocus() != find => {
@@ -934,14 +1039,14 @@ impl App {
                 if let Some(&i) = rows.get(row) {
                     let mut r = RECT::default();
                     GetClientRect(self.hw, &mut r);
-                    let y = row as i32 * ROW;
+                    let y = row_offset(&rows, row);
                     self.panel.scroll = self
                         .panel
                         .scroll
                         .min(y)
-                        .max(y + ROW - (r.bottom - FOOT - TOP))
+                        .max(y + row_height(ITEMS[i].1) - (r.bottom - FOOT - TOP))
                         .max(0);
-                    self.activate(ITEMS[i].1, row, r.right, r.bottom);
+                    self.activate(ITEMS[i].1, y, r.right, r.bottom);
                 }
             }
             13 if !rows.is_empty() => {
@@ -1016,15 +1121,26 @@ impl App {
         if y < TOP {
             return;
         }
-        let i = ((y - TOP + self.panel.scroll) / ROW) as usize;
+
         if x >= w - 14 {
-            let max = self.panel.max_scroll(rows.len(), h);
+            let max = self.panel.max_scroll(&rows, h);
             let track = (h - FOOT - TOP).max(1);
             self.panel.scroll = ((y - TOP) * (track + max) / track - track / 2).clamp(0, max);
             self.update();
             return;
         }
-        if x < side + 16 || (y - TOP + self.panel.scroll) % ROW >= ROW - 5 {
+        let pos = y - TOP + self.panel.scroll;
+        let mut offset = 0;
+        let Some(i) = rows.iter().position(|&index| {
+            if pos < offset + row_height(ITEMS[index].1) {
+                return true;
+            }
+            offset += row_height(ITEMS[index].1);
+            false
+        }) else {
+            return;
+        };
+        if x < side + 16 || pos - offset >= ROW - 5 {
             return;
         }
         if let Some(&idx) = rows.get(i) {
@@ -1036,7 +1152,7 @@ impl App {
                 Toggle(_) => self.change(key, 0),
                 Button(_) if (right - 104..right).contains(&x) => self.change(key, 0),
                 Choice(_) if (right - SELECT_WIDTH..right).contains(&x) => {
-                    self.activate(key, i, w, h)
+                    self.activate(key, offset, w, h)
                 }
                 _ => self.update(),
             }
@@ -1112,7 +1228,7 @@ impl App {
             self.panel.dropdown = None;
         }
         let query = !self.panel.query.trim().is_empty();
-        let max = self.panel.max_scroll(rows.len(), h);
+        let max = self.panel.max_scroll(&rows, h);
         self.panel.scroll = self.panel.scroll.min(max);
         let small = font(14, false);
         let old = SelectObject(dc, self.title_font);
@@ -1182,8 +1298,8 @@ impl App {
             );
         }
         for (i, &index) in rows.iter().enumerate() {
-            let y = TOP + i as i32 * ROW - self.panel.scroll;
-            if y + ROW <= TOP || y >= h - FOOT {
+            let y = TOP + row_offset(&rows, i) - self.panel.scroll;
+            if y + row_height(ITEMS[index].1) <= TOP || y >= h - FOOT {
                 continue;
             }
             let (_, key, title, hint) = ITEMS[index];
@@ -1239,6 +1355,27 @@ impl App {
                 },
                 _ => hint.to_string(),
             };
+            if key == Updates {
+                let (last, next) = self.update_times(Instant::now(), std::time::SystemTime::now());
+                let last_label = if self.last_check.as_ref().is_some_and(|c| c.failed) {
+                    "Last check failed"
+                } else {
+                    "Last checked"
+                };
+                for (dy, title, value) in [(58, last_label, last), (80, "Next auto check", next)] {
+                    label(dc, tx, y + dy, 114, 22, title, muted, false);
+                    label(
+                        dc,
+                        tx + 114,
+                        y + dy,
+                        right - tx - 114,
+                        22,
+                        &value,
+                        WHITE,
+                        false,
+                    );
+                }
+            }
             if !compact {
                 label(dc, tx, y + 29, tw, 22, &detail, muted, false);
             }
@@ -1495,7 +1632,28 @@ pub(super) unsafe fn check(a: &mut App) {
     );
     a.paint(dc, 480, 320);
     a.open_panel(Application);
-    a.panel_click(690, TOP + 2 * ROW + 25, 740, 800);
+    let now = Instant::now();
+    let wall = std::time::SystemTime::now();
+    let seconds = wall
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let today = local_time(seconds).unwrap();
+    assert_eq!(a.update_times(now, wall).0, "Never");
+    a.last_check = Some(LastCheck {
+        at: seconds,
+        failed: false,
+    });
+    a.next_check = a.prefs.next_update_check(now, false);
+    assert_eq!(
+        a.update_times(now, wall),
+        (
+            check_time(seconds, &today),
+            check_time(seconds + 900, &today)
+        )
+    );
+    a.paint(dc, 480, 480);
+    a.panel_click(690, TOP + ROW + row_height(Updates) + 25, 740, 800);
     let menu = a.panel.dropdown.as_ref().unwrap();
     assert_eq!(menu.key, UpdateFrequency);
     assert_eq!(menu.selected, 1);
@@ -1509,6 +1667,9 @@ pub(super) unsafe fn check(a: &mut App) {
     assert!((start + wait..=Instant::now() + wait).contains(&a.next_check.unwrap()));
     a.change(UpdateFrequency, CHECKS.len() - 1);
     assert!(a.next_check.is_none());
+    assert_eq!(a.update_times(now, wall).1, "Manual only");
+    a.change(UpdateFrequency, CHECKS.len() - 2);
+    assert_eq!(a.update_times(now, wall).1, "Next launch");
     a.change(UpdateFrequency, 1);
     assert!(a.next_check.is_some());
     a.open_panel(Buffers);
@@ -1646,6 +1807,18 @@ mod tests {
         assert_eq!(ITEMS[results(Chat, "emote size")[0]].1, EmoteSize);
         assert_eq!(ITEMS[results(Chat, "badge size")[0]].1, BadgeSize);
         assert!(results(Accounts, "unrelated").is_empty());
+    }
+    #[test]
+    fn update_time_display() {
+        let today = local_time(1700000000).unwrap();
+        assert!(check_time(1700000000, &today).starts_with("Today "));
+        assert!(!check_time(1700000000 + 2 * 86400, &today).starts_with("Today "));
+        assert_eq!(check_time(u64::MAX, &today), "Unavailable");
+        let record = LastCheck::record(true, true);
+        let loaded: LastCheck =
+            serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(loaded.failed);
+        assert_eq!(loaded.at, record.at);
     }
     #[test]
     fn update_check_deadlines() {

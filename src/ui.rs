@@ -490,7 +490,11 @@ impl Room {
 }
 enum Account {
     Session(usize, Result<Login>),
-    Checked(Result<Option<crate::update::Release>>, bool),
+    Checked(
+        Result<Option<crate::update::Release>>,
+        bool,
+        settings::LastCheck,
+    ),
     Downloaded(Result<Vec<u8>>),
     Notice(String),
     Done(usize, Result<Login>),
@@ -509,6 +513,8 @@ struct App {
     refreshing: [bool; 3],
     next_refresh: Instant,
     next_check: Option<Instant>,
+    last_check: Option<settings::LastCheck>,
+    checking: bool,
     release: Option<crate::update::Release>,
     downloading: bool,
     normal_launch: bool,
@@ -776,10 +782,20 @@ impl App {
         });
     }
     fn check(&mut self, manual: bool) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        unsafe {
+            self.update();
+        }
         self.next_check = self.prefs.next_update_check(Instant::now(), false);
         let tx = self.account_tx.clone();
+        let testing = self.testing;
         thread::spawn(move || {
-            let _ = tx.send(Account::Checked(crate::update::check(), manual));
+            let result = crate::update::check();
+            let stamp = settings::LastCheck::record(result.is_err(), testing);
+            let _ = tx.send(Account::Checked(result, manual, stamp));
         });
     }
     fn workspace(&self) -> Vec<String> {
@@ -889,19 +905,23 @@ impl App {
         let mut dirty = self.cache.tick() || self.animating;
         while let Ok(a) = self.account_rx.try_recv() {
             match a {
-                Account::Checked(result, manual) => match result {
-                    Ok(Some(r)) => {
-                        let number = r.number;
-                        self.release = Some(r);
-                        dirty = true;
-                        if manual {
-                            self.say(&format!("Update 0.2.{number} available"))
+                Account::Checked(result, manual, stamp) => {
+                    self.checking = false;
+                    self.last_check = Some(stamp);
+                    dirty = true;
+                    match result {
+                        Ok(Some(r)) => {
+                            let number = r.number;
+                            self.release = Some(r);
+                            if manual {
+                                self.say(&format!("Update 0.2.{number} available"))
+                            }
                         }
+                        Ok(None) if manual => self.say("You have the latest build"),
+                        Err(_) if manual => self.say("Update check unavailable"),
+                        _ => {}
                     }
-                    Ok(None) if manual => self.say("You have the latest build"),
-                    Err(_) if manual => self.say("Update check unavailable"),
-                    _ => {}
-                },
+                }
                 Account::Downloaded(result) => {
                     self.downloading = false;
                     let result = result.and_then(|bytes| {
@@ -991,7 +1011,7 @@ impl App {
                 .then_some((cursor.x, cursor.y));
             let changed = next != self.pointer;
             self.pointer = next;
-            if settings_dirty || changed {
+            if settings_dirty || changed || self.panel.clock_changed() {
                 self.update();
             }
             return;
@@ -2352,6 +2372,12 @@ pub unsafe fn run() {
     let mut a = Box::new(App {
         card: None,
         thread: None,
+        checking: false,
+        last_check: if testing {
+            None
+        } else {
+            settings::LastCheck::load()
+        },
         next_check: prefs.next_update_check(Instant::now(), true),
         prefs,
         panel: settings::Panel::new(find, reasons),
