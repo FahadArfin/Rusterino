@@ -12,9 +12,29 @@ const FONTS: [&str; 4] = ["Segoe UI", "Calibri", "Arial", "Consolas"];
 const THEMES: [&str; 4] = ["Charcoal", "Midnight", "Graphite", "Black"];
 const DENSITY: [&str; 3] = ["Compact", "Normal", "Roomy"];
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+enum Schedule {
+    Every(u16),
+    Startup,
+    Manual,
+}
+
+const DEFAULT_CHECK: Schedule = Schedule::Every(15);
+const CHECKS: &[(Schedule, &str)] = &[
+    (Schedule::Every(5), "5 minutes"),
+    (DEFAULT_CHECK, "15 minutes"),
+    (Schedule::Every(30), "30 minutes"),
+    (Schedule::Every(60), "1 hour"),
+    (Schedule::Every(240), "4 hours"),
+    (Schedule::Every(1440), "24 hours"),
+    (Schedule::Startup, "Startup only"),
+    (Schedule::Manual, "Manual only"),
+];
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(super) struct Prefs {
+    update_checks: Schedule,
     theme: usize,
     family: usize,
     density: usize,
@@ -61,6 +81,7 @@ fn reason_lines(text: &str) -> Option<Vec<String>> {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            update_checks: DEFAULT_CHECK,
             theme: 0,
             family: 0,
             density: 1,
@@ -86,6 +107,9 @@ impl Prefs {
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        if !CHECKS.iter().any(|&(value, _)| value == p.update_checks) {
+            p.update_checks = DEFAULT_CHECK;
+        }
         if !LIMITS.contains(&p.limit) {
             p.limit = DEFAULT_LIMIT
         }
@@ -110,6 +134,16 @@ impl Prefs {
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, path)
+    }
+    pub(super) fn next_update_check(&self, now: Instant, startup: bool) -> Option<Instant> {
+        match self.update_checks {
+            Schedule::Manual => None,
+            _ if startup => Some(now),
+            Schedule::Startup => None,
+            Schedule::Every(minutes) => {
+                Some(now + std::time::Duration::from_secs(u64::from(minutes) * 60))
+            }
+        }
     }
     pub fn background(&self) -> u32 {
         [BG, 0x101827, 0x202125, 0x000000][self.theme]
@@ -180,6 +214,7 @@ enum Item {
     Api,
     Reconnect,
     Updates,
+    UpdateFrequency,
 }
 use Item::*;
 const ITEMS: &[(Page, Item, &str, &str)] = &[
@@ -306,6 +341,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         "Restart the current channel connection",
     ),
     (Application, Updates, "Check for updates", "Windows desktop"),
+    (
+        Application,
+        UpdateFrequency,
+        "Update checks",
+        "How often to check for updates automatically",
+    ),
 ];
 const TOP: i32 = 136;
 const ROW: i32 = 64;
@@ -340,6 +381,7 @@ impl Item {
             Spacing => DENSITY.len(),
             Pause => pacing::MODES.len(),
             HistorySize => LIMITS.len(),
+            UpdateFrequency => CHECKS.len(),
             Wheel => 10,
             _ => 0,
         }
@@ -355,6 +397,7 @@ impl Item {
             Spacing => DENSITY[i].into(),
             Pause => format!("{:?}", pacing::MODES[i]),
             HistorySize => LIMITS[i].to_string(),
+            UpdateFrequency => CHECKS[i].1.into(),
             Wheel => (i + 1).to_string(),
             _ => unreachable!(),
         }
@@ -623,6 +666,12 @@ impl App {
             ),
             Hover => Toggle(self.pacing.hover),
             HistorySize => Choice(LIMITS.iter().position(|n| *n == p.limit).unwrap()),
+            UpdateFrequency => Choice(
+                CHECKS
+                    .iter()
+                    .position(|&(value, _)| value == p.update_checks)
+                    .unwrap(),
+            ),
             Wheel => Choice((p.wheel - 1) as usize),
             LoginTo(i) => Button(if self.refreshing[i] {
                 "Restoring"
@@ -683,6 +732,10 @@ impl App {
             }
             Pause => self.pacing.mode = pacing::MODES[index],
             Hover => self.pacing.hover = !self.pacing.hover,
+            UpdateFrequency => {
+                p.update_checks = CHECKS[index].0;
+                self.next_check = p.next_update_check(Instant::now(), false);
+            }
             Wheel => p.wheel = index as i32 + 1,
             HistorySize => {
                 p.limit = LIMITS[index];
@@ -1441,6 +1494,24 @@ pub(super) unsafe fn check(a: &mut App) {
             .all(|r| r.limit == 200)
     );
     a.paint(dc, 480, 320);
+    a.open_panel(Application);
+    a.panel_click(690, TOP + 2 * ROW + 25, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    assert_eq!(menu.key, UpdateFrequency);
+    assert_eq!(menu.selected, 1);
+    a.paint(dc, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    let (x, y) = (menu.x + 40, menu.y + 4 + 2 * OPTION_HEIGHT + 10);
+    let start = Instant::now();
+    a.panel_click(x, y, 740, 800);
+    assert_eq!(a.prefs.update_checks, Schedule::Every(30));
+    let wait = std::time::Duration::from_secs(1800);
+    assert!((start + wait..=Instant::now() + wait).contains(&a.next_check.unwrap()));
+    a.change(UpdateFrequency, CHECKS.len() - 1);
+    assert!(a.next_check.is_none());
+    a.change(UpdateFrequency, 1);
+    assert!(a.next_check.is_some());
+    a.open_panel(Buffers);
     a.change(Reasons, 0);
     assert_eq!(a.panel.editing, Some(Reasons));
     a.paint(dc, 480, 320);
@@ -1512,6 +1583,7 @@ mod tests {
                     Pause,
                     HistorySize,
                     Wheel,
+                    UpdateFrequency,
                     Spacing,
                 ] {
                     let last = key.count() - 1;
@@ -1576,12 +1648,36 @@ mod tests {
         assert!(results(Accounts, "unrelated").is_empty());
     }
     #[test]
+    fn update_check_deadlines() {
+        let now = Instant::now();
+        for &(schedule, _) in CHECKS {
+            let p = Prefs {
+                update_checks: schedule,
+                ..Default::default()
+            };
+            assert_eq!(
+                p.next_update_check(now, true),
+                (schedule != Schedule::Manual).then_some(now)
+            );
+            let expected = match schedule {
+                Schedule::Every(minutes) => Some(u64::from(minutes) * 60),
+                _ => None,
+            };
+            assert_eq!(
+                p.next_update_check(now, false)
+                    .map(|t| t.duration_since(now).as_secs()),
+                expected
+            );
+        }
+    }
+    #[test]
     fn settings_round_trip_and_bounds() {
         let file =
             std::env::temp_dir().join(format!("rusterino-prefs-{}.json", std::process::id()));
         let p = Prefs {
             reasons: vec!["Repeated links".into(), "Spoilers".into()],
             durations: vec!["2h".into(), "30s".into(), "1d".into()],
+            update_checks: Schedule::Every(240),
             family: 2,
             emote_px: 48,
             badge_px: 40,
@@ -1604,6 +1700,7 @@ mod tests {
         assert_eq!(p.emote_height(36), 48);
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
+        assert_eq!(old.update_checks, Schedule::Every(15));
         assert_eq!(old.durations, commands::default_durations());
         assert_eq!(old.reasons, default_reasons());
         assert_eq!(old.badge_size(10), 22);

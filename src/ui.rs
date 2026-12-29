@@ -508,7 +508,7 @@ struct App {
     frozen_shift: i32,
     refreshing: [bool; 3],
     next_refresh: Instant,
-    next_check: Instant,
+    next_check: Option<Instant>,
     release: Option<crate::update::Release>,
     downloading: bool,
     normal_launch: bool,
@@ -776,7 +776,7 @@ impl App {
         });
     }
     fn check(&mut self, manual: bool) {
-        self.next_check = Instant::now() + std::time::Duration::from_secs(15 * 60);
+        self.next_check = self.prefs.next_update_check(Instant::now(), false);
         let tx = self.account_tx.clone();
         thread::spawn(move || {
             let _ = tx.send(Account::Checked(crate::update::check(), manual));
@@ -875,7 +875,7 @@ impl App {
             self.selection.anchor = None;
             self.update();
         }
-        if Instant::now() >= self.next_check {
+        if self.next_check.is_some_and(|due| Instant::now() >= due) {
             self.check(false)
         }
         if !self.downloading && !self.pending && Instant::now() >= self.next_refresh {
@@ -2344,14 +2344,16 @@ pub unsafe fn run() {
     assert!(!reasons.is_null());
     SendMessageW(reasons, WM_SETFONT, body_font as usize, 1);
     SendMessageW(reasons, 0xc5, 900, 0);
+    let prefs = if testing {
+        settings::Prefs::default()
+    } else {
+        settings::Prefs::load()
+    };
     let mut a = Box::new(App {
         card: None,
         thread: None,
-        prefs: if testing {
-            Default::default()
-        } else {
-            settings::Prefs::load()
-        },
+        next_check: prefs.next_update_check(Instant::now(), true),
+        prefs,
         panel: settings::Panel::new(find, reasons),
         pacing: if testing {
             Default::default()
@@ -2365,7 +2367,6 @@ pub unsafe fn run() {
         frozen_shift: 0,
         refreshing: [false; 3],
         next_refresh: Instant::now(),
-        next_check: Instant::now(),
         release: None,
         downloading: false,
         normal_launch: args.is_empty(),
