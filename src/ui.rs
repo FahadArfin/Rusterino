@@ -2116,6 +2116,14 @@ impl App {
                 return self.picker_key(k);
             }
         }
+        if !ctrl
+            && !shift
+            && matches!(k, 37 | 39)
+            && focus == self.input
+            && self.arrow_inline(k == 39)
+        {
+            return true;
+        }
         if !ctrl && k == 8 && focus == self.input && self.backspace_inline() {
             return true;
         }

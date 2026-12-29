@@ -214,6 +214,37 @@ pub(super) unsafe fn check(a: &mut App) {
         SendMessageW(input, 0xb1, text.len(), text.len() as isize);
         assert!(!a.backspace_inline());
     }
+    for (before, token, after) in [
+        ("😄 ", "pepeJam ", "tail"),
+        ("pepeJam ", "pepeJam", ""),
+        ("hi😭", "👩‍💻", "👍🏽!"),
+        ("", "👍🏽", "😭"),
+    ] {
+        let draft = format!("{before}{token}{after}");
+        set(input, &draft);
+        let pos = before.encode_utf16().count();
+        SendMessageW(input, 0xb1, pos, pos as isize);
+        assert!(a.arrow_inline(true));
+        let end = before.len() + token.len();
+        assert_eq!(completion::selection(input, &draft), Some(end..end));
+        assert!(a.arrow_inline(false));
+        assert_eq!(
+            completion::selection(input, &draft),
+            Some(before.len()..before.len())
+        );
+        assert_eq!(read(input), draft);
+    }
+    set(input, "pepeJam tail");
+    SendMessageW(input, 0xb1, 3, 3);
+    assert!(a.arrow_inline(true));
+    assert_eq!(completion::selection(input, "pepeJam tail"), Some(8..8));
+    assert!(!a.arrow_inline(true));
+    SendMessageW(input, 0xb1, 0, 7);
+    assert!(!a.arrow_inline(false));
+    assert!(!a.arrow_inline(true));
+    set(input, "pepeJam!");
+    SendMessageW(input, 0xb1, 0, 0);
+    assert!(!a.arrow_inline(true));
     let draft = "yo why 😄 pepeJam";
     set(input, draft);
     SendMessageW(input, WM_LBUTTONDBLCLK, 1, (10 << 16) | 40);

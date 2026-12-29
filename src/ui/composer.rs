@@ -35,7 +35,7 @@ pub(super) unsafe fn after(input: HWND, m: u32, start: Option<usize>) {
     }
 }
 
-// Use the same boundaries for painting and deletion, even while art loads.
+// Painting, navigation and deletion share boundaries, even while art loads.
 fn inline_parts<'a>(
     room: &'a Room,
     library: &crate::library::Library,
@@ -61,6 +61,52 @@ fn inline_parts<'a>(
 }
 
 impl App {
+    pub(super) unsafe fn arrow_inline(&mut self, right: bool) -> bool {
+        let Some(room) = self.rooms.get(self.active) else {
+            return false;
+        };
+        let text = read(self.input);
+        let Some(caret) = completion::selection(self.input, &text).filter(|s| s.is_empty()) else {
+            return false;
+        };
+        // Treat one trailing space as part of the token, just like Backspace.
+        // Look at the complete word to avoid matching part of a longer name.
+        let pos = caret.start;
+        let edge = if right {
+            pos
+        } else {
+            text[..pos].strip_suffix(' ').map_or(pos, str::len)
+        };
+        let left = text[..edge]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        let start = edge - left.len();
+        let word = text[start..]
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        let mut target = None;
+        inline_parts(room, &self.library, word, |offset, part, _| {
+            let from = start + offset;
+            let to = from + part.len();
+            if right && (from..to).contains(&pos) {
+                target = Some(to + usize::from(text[to..].starts_with(' ')));
+            } else if !right && from < edge && edge <= to {
+                target = Some(from);
+            }
+        });
+        let Some(target) = target else { return false };
+        let units = text[..target].encode_utf16().count();
+        SendMessageW(self.input, 0xb1, units, units as isize); // EM_SETSEL
+        SendMessageW(self.input, 0xb7, 0, 0); // EM_SCROLLCARET
+        self.completion = Default::default();
+        if self.refresh_suggestions() {
+            self.update();
+        }
+        true
+    }
+
     pub(super) unsafe fn backspace_inline(&mut self) -> bool {
         let Some(room) = self.rooms.get(self.active) else {
             return false;
