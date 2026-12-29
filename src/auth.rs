@@ -304,7 +304,7 @@ fn credentials(v: &Value, id: &str, name: String, previous: &str) -> Result<Logi
     })
 }
 
-fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let fail = "Windows could not protect or restore this login";

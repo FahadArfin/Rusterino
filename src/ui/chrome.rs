@@ -21,7 +21,9 @@ enum Action {
 // Rusterino has one top-level window on its UI thread. Keep hit-test state
 // separate from App so synchronous native messages never alias a paint borrow.
 thread_local! {
-    static EXPANDED: Cell<bool> = const { Cell::new(false) };
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+    static PROGRESS: Cell<f32> = const { Cell::new(0.) };
+    static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     static PREVIEW_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
     static OFFSET: Cell<i32> = const { Cell::new(0) };
     static MAX_SCROLL: Cell<i32> = const { Cell::new(0) };
@@ -88,6 +90,42 @@ unsafe fn action_at(hwnd: HWND, x: i32, y: i32, update: bool) -> Option<Action> 
     let mut bounds = RECT::default();
     GetClientRect(hwnd, &mut bounds);
     Caption::new(bounds.right).action(x, y, update)
+}
+
+const REVEAL_TIMER: usize = 2;
+
+fn wants_open(width: i32, x: i32, y: i32, open: bool) -> bool {
+    if open {
+        (width - 3 * BUTTON..width).contains(&x) && (0..HEIGHT).contains(&y)
+    } else {
+        (x - (width - BUTTON / 2)).abs() <= 9 && (y - HEIGHT / 2).abs() <= 9
+    }
+}
+
+unsafe fn reveal(hwnd: HWND, open: bool) {
+    if OPEN.replace(open) == open {
+        return;
+    }
+    LAST_FRAME.set(Some(Instant::now()));
+    SetTimer(hwnd, REVEAL_TIMER, 15, None);
+}
+
+unsafe fn animate(hwnd: HWND) {
+    let now = Instant::now();
+    let dt = LAST_FRAME
+        .replace(Some(now))
+        .map_or(0., |t| now.duration_since(t).as_secs_f32());
+    let progress = (PROGRESS.get() + dt * if OPEN.get() { 6.25 } else { -7.5 }).clamp(0., 1.);
+    PROGRESS.set(progress);
+    if progress == 0. || progress == 1. {
+        KillTimer(hwnd, REVEAL_TIMER);
+        LAST_FRAME.set(None);
+    }
+    let mut bounds = RECT::default();
+    GetClientRect(hwnd, &mut bounds);
+    bounds.left = bounds.right - 3 * BUTTON;
+    bounds.bottom = HEIGHT;
+    InvalidateRect(hwnd, &bounds, 0);
 }
 
 unsafe fn hover(hwnd: HWND, next: Option<Action>) {
@@ -222,14 +260,21 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     DeleteObject(gear);
     // Keep the close target and neighboring controls fixed while revealing
     // the two window actions in the space occupied by the dots.
-    let expanded = matches!(
-        over,
-        Some(Action::Minimize | Action::Maximize | Action::Close)
+    let progress = PROGRESS.get();
+    let ease = progress * progress * (3. - 2. * progress);
+    let spread = (ease * (BUTTON / 2) as f32).round() as i32;
+    let shade = 8 + (17. * ease) as u32;
+    rect(
+        dc,
+        cap.controls,
+        0,
+        3 * BUTTON,
+        HEIGHT,
+        shade * 0x010101 + 2,
     );
-    EXPANDED.set(expanded);
-    if expanded {
-        rect(dc, cap.controls, 0, 3 * BUTTON, HEIGHT, 0x19191e);
-    } else {
+    if ease < 0.5 {
+        let brightness = (210. * (1. - 2. * ease)) as u32;
+        let dots = brightness * 0x010101 + 8;
         for dx in [-7, 0, 7] {
             round(
                 dc,
@@ -238,8 +283,8 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
                 4,
                 4,
                 2,
-                0xd2d2da,
-                0xd2d2da,
+                dots,
+                dots,
             );
         }
     }
@@ -258,11 +303,11 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
     .into_iter()
     .enumerate()
     {
-        if !expanded && action != Action::Close {
+        if ease < 0.3 && action != Action::Close {
             continue;
         }
         let x = cap.controls + i as i32 * BUTTON;
-        if over == Some(action) {
+        if over == Some(action) && (action == Action::Close || progress == 1.) {
             rect(
                 dc,
                 x,
@@ -276,7 +321,16 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
                 },
             );
         }
-        label(dc, x, 0, BUTTON, HEIGHT - 1, symbol, INK, true);
+        let (x, color) = if action == Action::Close {
+            (x, INK)
+        } else {
+            let intensity = (25. + 220. * (ease - 0.3) / 0.7) as u32;
+            (
+                cap.controls + BUTTON / 2 + if i == 0 { -spread } else { spread },
+                intensity * 0x010101,
+            )
+        };
+        label(dc, x, 0, BUTTON, HEIGHT - 1, symbol, color, true);
     }
     RestoreDC(dc, saved);
     for f in [symbols, body] {
@@ -301,10 +355,34 @@ pub(super) fn scroll_preview(delta: i32) -> bool {
 impl App {
     pub(super) unsafe fn update_hint(&self, dc: HDC, w: i32, h: i32, top: i32) {
         PREVIEW_RECT.set(None);
-        if HOVER.get() == Some(Action::Update)
-            && !self.downloading
-            && let Some(release) = &self.release
-        {
+        if HOVER.get() != Some(Action::Update) {
+            return;
+        }
+        if let Some(message) = if self.downloading {
+            Some("Downloading and verifying update…")
+        } else {
+            self.update_error.filter(|msg| *msg == self.notice)
+        } {
+            let width = 408.min(w - 16);
+            let x = (Caption::new(w).update + 54 - width).max(8);
+            let saved = SaveDC(dc);
+            let face = font(15, false);
+            SelectObject(dc, face);
+            SetBkMode(dc, TRANSPARENT as i32);
+            round(dc, x, HEIGHT + 4, width, 38, 8, 0x191a20, 0x3e4049);
+            label(
+                dc,
+                x + 10,
+                HEIGHT + 4,
+                width - 20,
+                38,
+                message,
+                if self.downloading { 0x73e5a0 } else { 0xffc094 },
+                false,
+            );
+            RestoreDC(dc, saved);
+            DeleteObject(face);
+        } else if let Some(release) = &self.release {
             preview(dc, w, h, top, release.number, &release.notes);
         }
     }
@@ -381,8 +459,11 @@ pub(super) unsafe fn click(hwnd: HWND, x: i32, y: i32, update: bool) -> u8 {
     let cmd = match action_at(hwnd, x, y, update) {
         Some(Action::Settings) => return 1,
         Some(Action::Update) => return 2,
-        Some(action @ (Action::Minimize | Action::Maximize)) if !EXPANDED.get() => {
+        Some(action @ (Action::Minimize | Action::Maximize))
+            if !OPEN.get() || PROGRESS.get() < 1. =>
+        {
             // A direct tap on the dots should reveal, never activate a hidden control.
+            reveal(hwnd, true);
             hover(hwnd, Some(action));
             return 0;
         }
@@ -546,13 +627,23 @@ pub(super) unsafe fn message(hwnd: HWND, m: u32, w: usize, l: isize) -> Option<i
                     .is_none();
             return Some(if drag { HTCAPTION } else { HTCLIENT } as isize);
         }
+        WM_TIMER if w == REVEAL_TIMER => {
+            animate(hwnd);
+            return Some(0);
+        }
         WM_MOUSEMOVE => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
+            let mut bounds = RECT::default();
+            GetClientRect(hwnd, &mut bounds);
+            reveal(hwnd, wants_open(bounds.right, x, y, OPEN.get()));
             if !over_preview(x, y) {
                 hover(hwnd, action_at(hwnd, x, y, UPDATE.get()));
             }
         }
-        WM_MOUSELEAVE | WM_NCMOUSEMOVE => hover(hwnd, None),
+        WM_MOUSELEAVE | WM_NCMOUSEMOVE => {
+            reveal(hwnd, false);
+            hover(hwnd, None);
+        }
         _ => {}
     }
     None
@@ -608,21 +699,17 @@ mod tests {
             let bitmap = CreateBitmap(480, HEIGHT, 1, 32, null());
             let old = SelectObject(dc, bitmap);
             let c = Caption::new(480);
-            for over in [
-                None,
-                Some(Action::Minimize),
-                Some(Action::Maximize),
-                Some(Action::Close),
-                Some(Action::Settings),
-                None,
-            ] {
-                HOVER.set(over);
+            assert!(!wants_open(480, 416, 20, false));
+            assert!(!wants_open(480, 452, 20, false));
+            assert!(wants_open(480, 464, 20, false));
+            assert!(wants_open(480, 400, 20, true));
+            assert!(!wants_open(480, 380, 20, true));
+            for progress in [0., 0.35, 0.7, 1., 0.] {
+                PROGRESS.set(progress);
                 paint(dc, 480, false, true, false);
-                let open = over.is_some() && over != Some(Action::Settings);
-                assert_eq!(EXPANDED.get(), open);
                 assert_eq!(
                     GetPixel(dc, c.controls + BUTTON, HEIGHT / 2) == rgb(0xd2d2da),
-                    !open
+                    progress == 0.
                 );
                 assert_eq!(c.action(464, 20, true), Some(Action::Close));
                 assert_eq!(c.action(354, 20, true), Some(Action::Settings));

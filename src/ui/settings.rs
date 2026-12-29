@@ -1724,9 +1724,11 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(a.update_status().0, "v0.2.68 available");
     assert!(matches!(a.control(InstallUpdate), Button("Update")));
     a.paint(dc, 480, 480);
+    a.pending = true;
     a.panel_click(400, TOP + ROW + 28, 480, 480);
+    a.pending = false;
     assert!(!a.panel.open && !a.downloading);
-    assert!(a.notice.contains("draft"));
+    assert!(a.notice.contains("sign-in"));
     assert_eq!(read(a.input), "keep draft");
     a.release = None;
     a.open_panel(Application);

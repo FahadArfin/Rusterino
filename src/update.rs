@@ -20,8 +20,8 @@ pub struct Release {
     url: String,
     hash: String,
 }
-// The offline Windows self-test exercises the settings button with a draft
-// present. Never give its sample release a usable download address.
+// The offline Windows self-test exercises the settings button with a sign-in
+// pending. Never give its sample release a usable download address.
 pub(crate) fn sample_release(number: u64) -> Release {
     Release {
         number,

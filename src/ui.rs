@@ -18,6 +18,7 @@ mod settings;
 mod spam;
 mod tabs;
 mod threads;
+mod update_drafts;
 use crate::{
     auth,
     chat::*,
@@ -535,6 +536,7 @@ struct App {
     checked_this_session: bool,
     release: Option<crate::update::Release>,
     downloading: bool,
+    update_error: Option<&'static str>,
     normal_launch: bool,
     fast: bool,
     hw: HWND,
@@ -838,25 +840,25 @@ impl App {
         std::fs::write(auth::dir().join("tabs.txt"), self.workspace().join("\n"))
             .map_err(|_| "Could not save tabs")
     }
+    unsafe fn update_failed(&mut self, message: &'static str) {
+        self.update_error = Some(message);
+        self.say(message)
+    }
     unsafe fn begin_update(&mut self) {
         if self.downloading || self.release.is_none() {
             return;
         }
+        self.update_error = None;
         // Both update buttons use the same progress and error notices in chat.
         if self.panel.open {
             self.close_panel();
         }
         if self.pending || self.refreshing.contains(&true) {
-            self.say("Finish sign-in before updating");
+            self.update_failed("Finish sign-in before updating");
             return;
         }
-        if !read(self.input).is_empty()
-            || self.rooms.iter().enumerate().any(|(i, r)| {
-                (i != self.active && !r.draft.is_empty())
-                    || r.linked.iter().any(|s| !s.draft.is_empty())
-            })
-        {
-            self.say("Send or clear your drafts before updating");
+        if self.rooms.get(self.active).is_none() && !read(self.input).is_empty() {
+            self.update_failed("Clear the unassigned draft before updating");
             return;
         }
         if let Some(r) = self.release.clone() {
@@ -957,14 +959,11 @@ impl App {
                 Account::Downloaded(result) => {
                     self.downloading = false;
                     let result = result.and_then(|bytes| {
-                        if self.pending
-                            || !read(self.input).is_empty()
-                            || self.rooms.iter().enumerate().any(|(i, r)| {
-                                (i != self.active && !r.draft.is_empty())
-                                    || r.linked.iter().any(|s| !s.draft.is_empty())
-                            })
-                        {
-                            return Err("Finish sign-in or clear drafts and retry");
+                        if self.pending || self.refreshing.contains(&true) {
+                            return Err("Finish sign-in before updating");
+                        }
+                        if self.rooms.get(self.active).is_none() && !read(self.input).is_empty() {
+                            return Err("Clear the unassigned draft before updating");
                         }
                         let args = if self.normal_launch {
                             self.save_workspace()?;
@@ -972,10 +971,10 @@ impl App {
                         } else {
                             self.workspace()
                         };
-                        crate::update::install(&bytes, &args)
+                        self.install_update(&bytes, args)
                     });
                     if let Err(e) = result {
-                        self.say(e)
+                        self.update_failed(e)
                     } else {
                         self.normal_launch = false;
                         DestroyWindow(self.hw);
@@ -1009,7 +1008,11 @@ impl App {
                 }
             }
         }
-        if !self.pending && !self.notice.is_empty() && self.last.elapsed().as_secs() > 8 {
+        if !self.pending
+            && !self.downloading
+            && !self.notice.is_empty()
+            && self.last.elapsed().as_secs() > 8
+        {
             self.notice.clear();
             dirty = true
         }
@@ -2278,7 +2281,8 @@ unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
     DefWindowProcW(hw, m, w, l)
 }
 pub unsafe fn run() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let draft_id = update_drafts::take_id(&mut args);
     let testing = args.iter().any(|a| a == "--self-test");
     let instance = GetModuleHandleW(null());
     let class = wide("RusterinoDesktop");
@@ -2432,6 +2436,7 @@ pub unsafe fn run() {
         next_refresh: Instant::now(),
         release: None,
         downloading: false,
+        update_error: None,
         normal_launch: args.is_empty(),
         fast: false,
         hw,
@@ -2536,6 +2541,12 @@ pub unsafe fn run() {
         }
     }
     if !testing {
+        if let Some(id) = draft_id {
+            match a.recover_drafts(id) {
+                Ok(()) => a.say("Drafts restored • review before sending"),
+                Err(e) => a.say(e),
+            }
+        }
         ShowWindow(hw, SW_SHOW);
         UpdateWindow(hw);
         if a.rooms.is_empty() {
@@ -2563,7 +2574,7 @@ pub unsafe fn run() {
                 }
                 continue;
             }
-            WM_TIMER if msg.hwnd == hw => {
+            WM_TIMER if msg.hwnd == hw && msg.wParam == 1 => {
                 if a.testing {
                     a.zoom(17);
                     assert_eq!(a.size, 17);
@@ -2690,6 +2701,12 @@ pub unsafe fn run() {
                     set(input, "kick draft");
                     a.show_source(0, Site::Twitch);
                     assert_eq!(read(input), "twitch draft");
+                    let drafts = a.draft_snapshot();
+                    set(input, "");
+                    a.rooms[0].linked[0].draft.clear();
+                    a.apply_drafts(drafts).unwrap();
+                    assert_eq!(read(input), "twitch draft");
+                    assert_eq!(a.rooms[0].linked[0].draft, "kick draft");
                     a.rooms[0].combined = true;
                     a.select(0);
                     assert!(
