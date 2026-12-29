@@ -218,7 +218,9 @@ Signing in or reconnecting restarts the relevant feeds and can clear chat histor
 
 [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names and colors. Signed-in Twitch requests use Helix. Guest lookups use the public channel name with DecAPI for viewer counts and the public channel ID with `emotes.adamcy.pl` for native channel emotes. The app can also fall back to the public emote directory when Helix is unavailable. These third-party lookups receive no Twitch login token. Twitch channels also load global and channel catalogs from 7TV and BetterTTV, including FrankerFaceZ via BetterTTV. [Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed these choices. Guest services can change without notice.
 
-The picker fetches images on demand for visible emotes. GIF and animated WebP emotes, including wide 7TV images, share a 4 MB budget for extra frames. Longer animations can skip frames to preserve timing. Very large files or an exhausted budget can still produce a shorter loop or a still image. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
+The picker loads visible emotes on demand. Chat and the picker reuse compressed artwork from `%LOCALAPPDATA%\Rusterino\emote-cache` across restarts. The disk cache holds up to 64 MiB or 2,048 files, whichever comes first. Files unused for 30 days expire. Close Rusterino and delete that folder to clear it. First-time loads still need the network.
+
+GIF and animated WebP emotes, including wide 7TV images, share a 4 MB budget for extra frames. Longer animations can skip frames to preserve timing. Very large files or an exhausted budget can still produce a shorter loop or a still image. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
 
 The default history is 350 messages per source. Combined chat uses the same display limit. The app supports eight sources, up to 192 cached images and bounded worker queues. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
 

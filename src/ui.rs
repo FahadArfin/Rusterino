@@ -1491,6 +1491,7 @@ impl App {
         } else if self.tab_hover == tabs::Action::Select(self.active) && !self.joining {
             tabs::details(dc, w, &self.rooms, self.active)
         }
+        self.cache.dispatch();
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, prev);
         DeleteObject(bmp);
@@ -2116,7 +2117,7 @@ pub unsafe fn run() {
         active: 0,
         provider: 0,
         logins: Default::default(),
-        cache: Cache::new(),
+        cache: Cache::new(hw, testing),
         size: 16,
         normal: font(16, false),
         bold: font(16, true),
@@ -2220,6 +2221,12 @@ pub unsafe fn run() {
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         match msg.message {
+            cache::IMAGE_READY if msg.hwnd == hw => {
+                if a.cache.tick() {
+                    a.update();
+                }
+                continue;
+            }
             WM_TIMER if msg.hwnd == hw => {
                 if a.testing {
                     a.zoom(17);

@@ -1,10 +1,13 @@
 use super::*;
+use crate::emote_disk::Store;
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
+pub(super) const IMAGE_READY: u32 = WM_APP + 7;
 const WORKERS: usize = 3;
 const CAPACITY: usize = 192;
 const RETRY: Duration = Duration::from_secs(60);
@@ -22,29 +25,48 @@ pub(super) struct Cache {
     failed: HashMap<String, (Instant, u64)>,
     jobs: SyncSender<String>,
     results: Receiver<Response>,
+    disk: Option<Arc<OnceLock<Store>>>,
 }
 
 impl Cache {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(hwnd: HWND, testing: bool) -> Self {
+        let root = (!testing).then(|| auth::dir().join("emote-cache"));
+        Self::workers(hwnd as usize, root)
+    }
+    fn workers(hwnd: usize, root: Option<PathBuf>) -> Self {
+        let disk = root.as_ref().map(|_| Arc::new(OnceLock::new()));
         let (jobs, inbox) = sync_channel::<String>(WORKERS);
         let (done, results) = sync_channel(WORKERS);
         let inbox = Arc::new(Mutex::new(inbox));
         for _ in 0..WORKERS {
             let inbox = Arc::clone(&inbox);
             let done = done.clone();
+            let disk = disk.clone();
+            let root = root.clone();
             thread::spawn(move || {
+                let store = disk
+                    .as_ref()
+                    .zip(root)
+                    .map(|(slot, path)| slot.get_or_init(|| Store::open(path)));
                 loop {
                     // Release the receiver lock before doing network or decode work.
                     let request = inbox.lock().unwrap().recv();
                     let Ok(url) = request else { break };
-                    let bitmap = emotes::fetch(&url);
+                    let bitmap = emotes::fetch_cached(&url, store);
                     if done.send((url, bitmap)).is_err() {
                         break;
+                    }
+                    if hwnd != 0 {
+                        unsafe {
+                            PostMessageW(hwnd as HWND, IMAGE_READY, 0, 0);
+                        }
                     }
                 }
             });
         }
-        Self::with_channels(jobs, results)
+        let mut cache = Self::with_channels(jobs, results);
+        cache.disk = disk;
+        cache
     }
 
     fn with_channels(jobs: SyncSender<String>, results: Receiver<Response>) -> Self {
@@ -58,6 +80,7 @@ impl Cache {
             failed: HashMap::new(),
             jobs,
             results,
+            disk: None,
         }
     }
 
@@ -185,6 +208,11 @@ impl Cache {
                 self.failed.insert(url, (now + RETRY, self.frame));
             }
         }
+        self.dispatch();
+        dirty
+    }
+
+    pub(super) fn dispatch(&mut self) {
         // Reclaim stale loops only after the full visible set has been painted.
         // Keep the still frame displayed until the replacement has arrived.
         if self.active.is_empty()
@@ -201,14 +229,22 @@ impl Cache {
             self.active.insert(url);
         }
         while self.active.len() < WORKERS && !self.pending.is_empty() && self.reserve() {
-            let url = self.pending.pop().unwrap();
+            // Let local tiles fill the grid before slow network requests.
+            let hit = self
+                .disk
+                .as_ref()
+                .and_then(|slot| slot.get())
+                .and_then(|store| self.pending.iter().rposition(|url| store.cached(url)));
+            let url = match hit {
+                Some(i) => self.pending.remove(i),
+                None => self.pending.pop().unwrap(),
+            };
             if self.jobs.try_send(url.clone()).is_err() {
                 self.pending.push(url);
                 break;
             }
             self.active.insert(url);
         }
-        dirty
     }
 }
 

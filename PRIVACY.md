@@ -19,6 +19,8 @@ Rusterino keeps drafts, chat history, message recall and suggestions in memory. 
 
 Under `%LOCALAPPDATA%\Rusterino`, the app saves tabs and zoom, appearance, chat history limits, pause settings, favorite and recent emote identifiers, and saved logins protected with Windows DPAPI. Optional `providers.json` API settings are plain text and may contain secrets. Keep this folder private. Settings persist across updates.
 
+The `emote-cache` subfolder stores compressed public emote images for faster loading. Its contents may reveal which emotes you have seen. It excludes profile photos, chat messages and login credentials. The cache is limited to 64 MiB or 2,048 images and removes stale entries on startup after 30 days of inactivity. To clear it separately, close Rusterino and delete only `emote-cache`.
+
 Use **Settings → Accounts → Sign out** to remove a saved login. Revoke access separately in the provider's account settings, including [Google permissions](https://myaccount.google.com/permissions). To erase local app data, exit Rusterino and delete its data folder. This does not remove messages already sent to a service. Use the service's own deletion tools.
 
 ## Uninstall and contact

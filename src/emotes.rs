@@ -421,7 +421,11 @@ impl Bitmap {
         Some(out)
     }
 }
+#[cfg(test)]
 pub fn fetch(url: &str) -> Option<Bitmap> {
+    fetch_cached(url, None)
+}
+pub fn fetch_cached(url: &str, store: Option<&crate::emote_disk::Store>) -> Option<Bitmap> {
     if let Some(photo) = url.strip_prefix("avatar:") {
         return decode_image(&download(photo)?, true);
     }
@@ -437,13 +441,17 @@ pub fn fetch(url: &str) -> Option<Bitmap> {
         url.strip_suffix(end)
             .map(|base| format!("{base}{replacement}"))
     });
-    larger
-        .as_deref()
-        .and_then(fetch_exact)
-        .or_else(|| fetch_exact(url))
-}
-fn fetch_exact(url: &str) -> Option<Bitmap> {
-    decode(&download(url)?)
+    let fetch = || {
+        let exact = |url: &str| {
+            let data = download(url)?;
+            Some((decode(&data)?, data))
+        };
+        larger.as_deref().and_then(exact).or_else(|| exact(url))
+    };
+    match store {
+        Some(cache) => cache.load(url, fetch, decode),
+        None => fetch().map(|(image, _)| image),
+    }
 }
 fn download(url: &str) -> Option<Vec<u8>> {
     HTTP.get(url)
@@ -451,7 +459,7 @@ fn download(url: &str) -> Option<Vec<u8>> {
         .ok()?
         .body_mut()
         .with_config()
-        .limit(1_000_000)
+        .limit(crate::emote_disk::MAX_FILE)
         .read_to_vec()
         .ok()
 }

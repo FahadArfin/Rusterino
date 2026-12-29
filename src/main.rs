@@ -3,6 +3,7 @@ mod auth;
 mod badges;
 mod catalog;
 mod chat;
+mod emote_disk;
 mod emotes;
 mod kick_emotes;
 mod library;
