@@ -6,6 +6,7 @@ use std::cell::RefCell;
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Reply,
+    Update,
     Copy,
     Smile,
     Search,
@@ -71,6 +72,11 @@ fn covers(shape: Shape, p: Pt) -> bool {
                 ((dx * dx + dy * dy).sqrt() - 2.).abs() <= 1.05
             };
             frame(8.) || (frame(3.) && (x < 5.5 || y < 5.5))
+        }
+        Shape::Update => {
+            stroke(p, (12., 4.), (12., 20.), 2.25)
+                || stroke(p, (5., 11.), (12., 4.), 2.25)
+                || stroke(p, (19., 11.), (12., 4.), 2.25)
         }
         Shape::Reply => {
             stroke(p, (9., 4.), (3., 10.), 1.1)
@@ -333,6 +339,7 @@ macro_rules! glyph {
 }
 glyph!(smile, Smile);
 glyph!(reply, Reply);
+glyph!(update, Update);
 glyph!(copy, Copy);
 glyph!(search, Search);
 glyph!(clock, Clock);

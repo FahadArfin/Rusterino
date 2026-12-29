@@ -776,7 +776,7 @@ impl App {
         });
     }
     fn check(&mut self, manual: bool) {
-        self.next_check = Instant::now() + std::time::Duration::from_secs(14400);
+        self.next_check = Instant::now() + std::time::Duration::from_secs(15 * 60);
         let tx = self.account_tx.clone();
         thread::spawn(move || {
             let _ = tx.send(Account::Checked(crate::update::check(), manual));

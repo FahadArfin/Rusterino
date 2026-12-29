@@ -159,16 +159,26 @@ pub(super) unsafe fn paint(dc: HDC, w: i32, panel_open: bool, update: bool, down
                 0x163123,
             );
         }
-        label(
-            dc,
-            cap.update,
-            0,
-            cap.update_width,
-            HEIGHT,
-            if downloading { "…" } else { "↑" },
-            if hot { 0x91ffb3 } else { 0x52df89 },
-            true,
-        );
+        if downloading {
+            label(
+                dc,
+                cap.update,
+                0,
+                cap.update_width,
+                HEIGHT,
+                "…",
+                0x52df89,
+                true,
+            );
+        } else {
+            glyph::update(
+                dc,
+                cap.update + cap.update_width / 2,
+                HEIGHT / 2,
+                11,
+                if hot { 0x91ffb3 } else { 0x52df89 },
+            );
+        }
     }
     let hot = over == Some(Action::Settings);
     if hot || panel_open {
@@ -558,8 +568,16 @@ mod tests {
             let bitmap = CreateBitmap(480, 240, 1, 32, null());
             let old = SelectObject(dc, bitmap);
             rect(dc, 0, 0, 480, 240, BG);
+            HOVER.set(None);
+            paint(dc, 480, false, true, false);
+            let cap = Caption::new(480);
+            let center = cap.update + cap.update_width / 2;
+            for x in center - 2..center + 2 {
+                assert_eq!(GetPixel(dc, x, HEIGHT / 2 + 4), rgb(0x52df89));
+            }
             HOVER.set(Some(Action::Update));
             paint(dc, 480, false, true, false);
+            assert_eq!(GetPixel(dc, center, HEIGHT / 2), rgb(0x91ffb3));
             preview(
                 dc,
                 480,
