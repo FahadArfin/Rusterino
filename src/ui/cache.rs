@@ -17,6 +17,7 @@ pub(super) struct Cache {
     last_seen: HashMap<String, u64>,
     frame: u64,
     pending: Vec<String>,
+    pub(super) chat_retry: Option<String>,
     active: HashSet<String>,
     failed: HashMap<String, (Instant, u64)>,
     jobs: SyncSender<String>,
@@ -52,6 +53,7 @@ impl Cache {
             last_seen: HashMap::new(),
             frame: 0,
             pending: Vec::new(),
+            chat_retry: None,
             active: HashSet::new(),
             failed: HashMap::new(),
             jobs,
@@ -64,6 +66,7 @@ impl Cache {
         // leaves hundreds of obsolete thumbnails ahead of the new results.
         self.frame = self.frame.wrapping_add(1);
         self.pending.clear();
+        self.chat_retry = None;
     }
 
     pub(super) fn get(&mut self, url: &str) -> Option<&Bitmap> {
@@ -100,13 +103,20 @@ impl Cache {
         {
             return;
         }
+        if self.release_frames(url, false) > 0 {
+            self.map.remove(url);
+            self.last_seen.remove(url);
+        }
+    }
+    fn release_frames(&mut self, url: &str, offscreen_only: bool) -> usize {
         let mut released = 0;
         while released < 400_000 {
             let Some(old) = self
                 .last_seen
                 .iter()
-                .filter(|(key, _)| {
-                    key.as_str() != url
+                .filter(|(key, last)| {
+                    (!offscreen_only || **last != self.frame)
+                        && key.as_str() != url
                         && self
                             .map
                             .get(*key)
@@ -121,10 +131,7 @@ impl Cache {
                 released += b.discard_animation();
             }
         }
-        if released > 0 {
-            self.map.remove(url);
-            self.last_seen.remove(url);
-        }
+        released
     }
     fn reserve(&mut self) -> bool {
         // Count the worker slots too, including completed but unread images.
@@ -170,6 +177,21 @@ impl Cache {
                 self.failed.insert(url, (now + RETRY, self.frame));
             }
         }
+        // Reclaim stale loops only after the full visible set has been painted.
+        // Keep the still frame displayed until the replacement has arrived.
+        if self.active.is_empty()
+            && self.pending.is_empty()
+            && let Some(url) = self.chat_retry.take()
+            && !self.failed.contains_key(&url)
+            && self
+                .map
+                .get(&url)
+                .is_some_and(|v| v.as_ref().is_some_and(|b| b.deferred && !b.animated()))
+            && self.release_frames(&url, true) > 0
+            && self.jobs.try_send(url.clone()).is_ok()
+        {
+            self.active.insert(url);
+        }
         while self.active.len() < WORKERS && !self.pending.is_empty() && self.reserve() {
             let url = self.pending.pop().unwrap();
             if self.jobs.try_send(url.clone()).is_err() {
@@ -210,6 +232,33 @@ mod tests {
         assert!(cache.pending.is_empty());
     }
 
+    #[test]
+    fn visible_chat_reclaims_offscreen_animation_only() {
+        let (mut cache, inbox, _done) = fixture();
+        let animated = || {
+            Bitmap::decode(image::Frames::new(Box::new(
+                (0..2).map(|_| Ok(image::Frame::new(image::RgbaImage::new(8, 8)))),
+            )))
+            .unwrap()
+        };
+        for key in ["old", "visible", "deferred"] {
+            let mut b = animated();
+            if key == "deferred" {
+                b.discard_animation();
+            }
+            cache.map.insert(key.into(), Some(b));
+            cache.last_seen.insert(key.into(), 0);
+        }
+        cache.begin_frame();
+        cache.get("visible");
+        cache.get("deferred");
+        cache.chat_retry = Some("deferred".into());
+        cache.tick();
+        assert_eq!(inbox.try_recv().unwrap(), "deferred");
+        assert!(cache.get("visible").unwrap().animated());
+        assert!(!cache.get("old").unwrap().animated());
+        assert!(cache.get("deferred").is_some());
+    }
     #[test]
     fn failed_requests_back_off_and_can_retry() {
         let (mut cache, inbox, done) = fixture();

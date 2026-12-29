@@ -741,7 +741,11 @@ mod tests {
         send.send(Event::Remove("first".into())).unwrap();
         room.tick(false);
         assert_eq!(count(&room), 1);
-        send.send(Event::Clear("Alice".into())).unwrap();
+        send.send(Event::Clear {
+            login: "different_login".into(),
+            user_id: "21".into(),
+        })
+        .unwrap();
         room.tick(false);
         assert_eq!(count(&room), 0);
     }

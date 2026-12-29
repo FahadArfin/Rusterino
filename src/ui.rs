@@ -395,9 +395,22 @@ impl Room {
                         buffer.retain(|l| l.id != id)
                     }
                 }
-                Event::Clear(name) => {
+                Event::Clear { login, user_id } => {
                     for buffer in [&mut self.lines, &mut self.held] {
-                        buffer.retain(|l| !name.is_empty() && !l.name.eq_ignore_ascii_case(&name))
+                        buffer.retain(|l| {
+                            if login.is_empty() && user_id.is_empty() {
+                                return false;
+                            }
+                            if !user_id.is_empty() && !l.author_id().is_empty() {
+                                return l.author_id() != user_id;
+                            }
+                            let sender = if l.sender_login.is_empty() {
+                                &l.name
+                            } else {
+                                &l.sender_login
+                            };
+                            login.is_empty() || !sender.eq_ignore_ascii_case(&login)
+                        })
                     }
                 }
             }
@@ -1035,6 +1048,9 @@ impl App {
                 let personal =
                     self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + self.prefs.spacing();
+                // Only rows containing an emote grow. Keep the surrounding text rhythm.
+                let emote_h = (self.size * 16 + 4) / 9;
+                let mut layout = vec![(0, lineh)];
                 let mut spans = Vec::new();
                 let badge_size = self.size.clamp(16, 32);
                 let count = if self.prefs.badges {
@@ -1059,7 +1075,7 @@ impl App {
                 }
                 let mut add = |word: &str, bold: bool| {
                     let tagged = !bold && replies::mention(word).is_some();
-                    let url = if bold || tagged || !self.prefs.emotes {
+                    let url = if bold || tagged || l.name.is_empty() || !self.prefs.emotes {
                         None
                     } else {
                         l.icons.get(word).or_else(|| icons.get(word))
@@ -1077,7 +1093,7 @@ impl App {
                     );
                     GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut extent);
                     let width = img
-                        .map(|b| (lineh - 1) * b.w / b.h.max(1))
+                        .map(|b| ((emote_h * b.w + b.h / 2) / b.h.max(1)).max(1))
                         .unwrap_or(extent.cx)
                         .min(w - 28);
                     let right_margin =
@@ -1088,7 +1104,12 @@ impl App {
                         };
                     if x + width > w - right_margin && x > 14 {
                         x = 14;
+                        let (top, h) = layout[row];
+                        layout.push((top + h, lineh));
                         row += 1
+                    }
+                    if img.is_some() {
+                        layout[row].1 = lineh.max(emote_h + 1);
                     }
                     spans.push((
                         x,
@@ -1107,7 +1128,7 @@ impl App {
                 for word in l.text.split_whitespace().take(500) {
                     add(word, false)
                 }
-                let height = (row + 1) * lineh + 6;
+                let height = layout[row].0 + layout[row].1 + 6;
                 if rows.len() < r.glide.pending {
                     added += height
                 }
@@ -1116,7 +1137,7 @@ impl App {
                     bottom += (height as f32 * r.scroll.offset.fract()).round() as i32;
                 }
                 bottom -= height;
-                rows.push((l, bottom, height, spans, personal, fallback));
+                rows.push((l, bottom, height, spans, personal, fallback, layout));
                 if bottom + cap < 94 {
                     break;
                 }
@@ -1129,8 +1150,8 @@ impl App {
                 self.frozen_shift = r.glide.position(now)
             }
             let shift = self.frozen_shift;
-            let lineh = self.size + self.prefs.spacing();
-            for (l, base, height, spans, personal, fallback) in rows {
+            for (l, base, height, spans, personal, fallback, layout) in rows {
+                let lineh = layout[0].1;
                 let bottom = base + shift;
                 if bottom >= edge {
                     continue;
@@ -1205,7 +1226,8 @@ impl App {
                 for (index, (x, row, width, word, bold, tagged, url)) in
                     spans.into_iter().enumerate()
                 {
-                    let y = bottom + 3 + row * lineh;
+                    let (offset, lineh) = layout[row];
+                    let y = bottom + 3 + offset;
                     if y + lineh < 94 || y >= edge {
                         continue;
                     }
@@ -1235,8 +1257,17 @@ impl App {
                     if let Some(url) = url
                         && let Some(Some(b)) = self.cache.map.get(&url)
                     {
+                        if b.deferred
+                            && !b.animated()
+                            && self.cache.chat_retry.is_none()
+                            && !self.picker.open
+                        {
+                            self.cache.chat_retry = Some(url.clone());
+                        }
                         self.animating |= b.animated() && y + lineh >= 94;
-                        icon(dc, b, x, y, width, lineh - 1);
+                        let height = ((width * b.h + b.w / 2) / b.w.max(1))
+                            .clamp(1, (self.size * 16 + 4) / 9);
+                        icon(dc, b, x, y + (lineh - height) / 2, width, height);
                         continue;
                     }
                     SelectObject(

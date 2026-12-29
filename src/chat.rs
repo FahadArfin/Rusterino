@@ -136,7 +136,7 @@ pub enum Event {
     Emotes(Vec<crate::catalog::Entry>),
     Badges(crate::badges::Update),
     Remove(String),
-    Clear(String),
+    Clear { login: String, user_id: String },
 }
 #[derive(Debug)]
 pub struct Outgoing {
@@ -333,7 +333,15 @@ impl Session {
                         }
                     }
                     "CLEARMSG" => self.emit(Event::Remove(tag(tags, "target-msg-id").into()))?,
-                    "CLEARCHAT" => self.emit(Event::Clear(body.into()))?,
+                    "CLEARCHAT" => {
+                        self.emit(Event::Clear {
+                            login: body.into(),
+                            user_id: tag(tags, "target-user-id").into(),
+                        })?;
+                        if let Some(text) = moderation_notice(tags, body) {
+                            self.emit(Event::Chat(Line::note(&text)))?;
+                        }
+                    }
                     _ => {}
                 }
                 if cmd == "PRIVMSG" {
@@ -495,6 +503,44 @@ fn tag<'a>(tags: &'a str, k: &str) -> &'a str {
         .find(|p| p.0 == k)
         .map(|p| p.1)
         .unwrap_or("")
+}
+fn moderation_notice(tags: &str, login: &str) -> Option<String> {
+    if login.is_empty() {
+        return None;
+    }
+    let duration = tag(tags, "ban-duration");
+    if duration.is_empty() {
+        return Some(format!("{login} has been banned."));
+    }
+    let seconds = duration.parse::<u64>().ok()?;
+    let mut parts = Vec::new();
+    for (n, unit) in [
+        (seconds / 86400, "d"),
+        (seconds / 3600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ] {
+        if n > 0 {
+            parts.push(format!("{n}{unit}"));
+        }
+    }
+    (!parts.is_empty()).then(|| format!("{login} has been timed out for {}.", parts.join(" ")))
+}
+#[test]
+fn twitch_moderation_notices() {
+    assert_eq!(
+        moderation_notice("ban-duration=15;target-user-id=1", "viewer").unwrap(),
+        "viewer has been timed out for 15s."
+    );
+    assert_eq!(
+        moderation_notice("ban-duration=3660", "viewer").unwrap(),
+        "viewer has been timed out for 1h 1m."
+    );
+    assert_eq!(
+        moderation_notice("target-user-id=1", "viewer").unwrap(),
+        "viewer has been banned."
+    );
+    assert!(moderation_notice("room-id=2", "").is_none());
 }
 fn color(c: &str) -> u32 {
     u32::from_str_radix(c.trim_start_matches('#'), 16).unwrap_or(0)

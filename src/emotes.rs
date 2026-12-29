@@ -235,7 +235,10 @@ pub struct Bitmap {
 use image::{AnimationDecoder, ImageDecoder};
 use std::sync::atomic::{AtomicUsize, Ordering};
 static EXTRA_BYTES: AtomicUsize = AtomicUsize::new(0);
-const MAX_ANIMATION_EDGE: u32 = 128;
+// 7TV wide emotes commonly use 192x64 frames at 2x.
+fn animation_fits(w: u32, h: u32) -> bool {
+    w.max(h) <= 256 && w * h <= 32768
+}
 const EMOTE_FRAME_BUDGET: usize = 400_000;
 const SHARED_FRAME_BUDGET: usize = 4_000_000;
 
@@ -243,8 +246,8 @@ const SHARED_FRAME_BUDGET: usize = 4_000_000;
 // source resolution before scaling, keeping only the preview-sized pixels.
 fn preview_frame(frame: image::Frame) -> image::DynamicImage {
     let img = image::DynamicImage::ImageRgba8(frame.into_buffer());
-    if img.width() > 80 || img.height() > 40 {
-        img.thumbnail(80, 40)
+    if img.width() > 96 || img.height() > 40 {
+        img.thumbnail(96, 40)
     } else {
         img
     }
@@ -281,7 +284,21 @@ impl Bitmap {
             extra: 0,
         }
     }
-    fn decode(frames: image::Frames<'_>) -> Option<Self> {
+    fn thin(&mut self, bytes: usize) {
+        let before = self.frames.len();
+        for pair in self.frames.chunks_exact_mut(2) {
+            pair[0].0 = pair[1].0;
+        }
+        let mut keep = false;
+        self.frames.retain(|_| {
+            keep = !keep;
+            keep
+        });
+        let released = (before - self.frames.len()) * bytes;
+        self.extra -= released;
+        EXTRA_BYTES.fetch_sub(released, Ordering::Relaxed);
+    }
+    pub(crate) fn decode(frames: image::Frames<'_>) -> Option<Self> {
         let mut iter = frames.into_iter();
         let first = iter.next()?.ok()?;
         let delay = |f: &image::Frame| {
@@ -293,22 +310,52 @@ impl Bitmap {
         let mut out = Self::new(preview_frame(first));
         out.frames[0].0 = elapsed;
         let bytes = out.frames[0].1.len();
-        for f in iter.take(89) {
+        // Sample across the entire loop instead of replaying only its opening.
+        // Bound both the work done on untrusted files and the retained pixels.
+        let max_frames = (6_000_000 / (original.0 * original.1).max(1)).min(360) as usize;
+        let mut stride = 1;
+        for (index, f) in iter.take(max_frames - 1).enumerate() {
             let Ok(f) = f else { break };
-            if f.buffer().dimensions() != original || out.extra + bytes > EMOTE_FRAME_BUDGET {
+            if f.buffer().dimensions() != original {
                 break;
             }
-            if EXTRA_BYTES
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                    (used + bytes <= SHARED_FRAME_BUDGET).then_some(used + bytes)
-                })
-                .is_err()
-            {
+            elapsed += delay(&f);
+            let number = index + 1;
+            if number % stride != 0 {
+                out.frames.last_mut()?.0 = elapsed;
+                continue;
+            }
+            if out.extra + bytes > EMOTE_FRAME_BUDGET {
+                out.thin(bytes);
+                stride *= 2;
+                if number % stride != 0 {
+                    out.frames.last_mut()?.0 = elapsed;
+                    continue;
+                }
+            }
+            let reserve = || {
+                EXTRA_BYTES
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                        (used + bytes <= SHARED_FRAME_BUDGET).then_some(used + bytes)
+                    })
+                    .is_ok()
+            };
+            if !reserve() {
                 out.deferred = true;
-                break;
+                if out.frames.len() < 4 {
+                    break;
+                }
+                out.thin(bytes);
+                stride *= 2;
+                if number % stride != 0 {
+                    out.frames.last_mut()?.0 = elapsed;
+                    continue;
+                }
+                if !reserve() {
+                    break;
+                }
             }
             out.extra += bytes;
-            elapsed += delay(&f);
             out.frames.push((elapsed, pixels(preview_frame(f))));
         }
         Some(out)
@@ -356,7 +403,7 @@ fn decode(data: &[u8]) -> Option<Bitmap> {
         let mut gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).ok()?;
         gif.set_limits(limits.clone()).ok()?;
         let (w, h) = gif.dimensions();
-        if w.max(h) <= MAX_ANIMATION_EDGE {
+        if animation_fits(w, h) {
             return Bitmap::decode(gif.into_frames());
         }
     }
@@ -364,7 +411,7 @@ fn decode(data: &[u8]) -> Option<Bitmap> {
         let mut webp = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data)).ok()?;
         webp.set_limits(limits.clone()).ok()?;
         let (w, h) = webp.dimensions();
-        if w.max(h) <= MAX_ANIMATION_EDGE && webp.has_animation() {
+        if animation_fits(w, h) && webp.has_animation() {
             return Bitmap::decode(webp.into_frames());
         }
     }
@@ -427,11 +474,12 @@ fn large_gif_preserves_animation_and_respects_frame_budget() {
     let long = Bitmap::decode(frames).unwrap();
     assert!(long.animated());
     assert!(long.extra <= EMOTE_FRAME_BUDGET);
-    assert!(long.extra + 80 * 40 * 4 > EMOTE_FRAME_BUDGET);
+    assert_eq!(long.frames.last().unwrap().0, 90 * 20);
+    assert!(long.frames.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }
 
 #[test]
-fn animated_webp_128px_scales_each_frame_and_keeps_delays() {
+fn animated_webp_wide_scales_each_frame_and_keeps_delays() {
     // Wrap two lossless frames in a small animated WebP container. No CDN
     // or external fixture is required for this regression test.
     fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
@@ -443,24 +491,45 @@ fn animated_webp_128px_scales_each_frame_and_keeps_delays() {
         }
     }
     let mut body = b"WEBP".to_vec();
-    chunk(&mut body, b"VP8X", &[2, 0, 0, 0, 127, 0, 0, 127, 0, 0]);
+    chunk(&mut body, b"VP8X", &[2, 0, 0, 0, 191, 0, 0, 63, 0, 0]);
     chunk(&mut body, b"ANIM", &[0; 6]);
     for (red, delay) in [(120, 40), (240, 90)] {
         let mut still = Vec::new();
-        let rgba = image::RgbaImage::from_pixel(128, 128, image::Rgba([red, 0, 0, 255]));
+        let rgba = image::RgbaImage::from_pixel(192, 64, image::Rgba([red, 0, 0, 255]));
         image::codecs::webp::WebPEncoder::new_lossless(&mut still)
-            .encode(&rgba, 128, 128, image::ExtendedColorType::Rgba8)
+            .encode(&rgba, 192, 64, image::ExtendedColorType::Rgba8)
             .unwrap();
-        let mut frame = vec![0, 0, 0, 0, 0, 0, 127, 0, 0, 127, 0, 0, delay, 0, 0, 2];
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 191, 0, 0, 63, 0, 0, delay, 0, 0, 2];
         frame.extend(&still[12..]);
         chunk(&mut body, b"ANMF", &frame);
     }
     let mut data = Vec::new();
     chunk(&mut data, b"RIFF", &body);
     let img = decode(&data).unwrap();
-    assert_eq!((img.w, img.h), (40, 40));
+    assert_eq!((img.w, img.h), (96, 32));
     assert_eq!(img.frames.len(), 2);
     assert_eq!((img.frames[0].0, img.frames[1].0), (40, 130));
     assert_eq!(&img.frames[0].1[..4], &[0, 0, 120, 255]);
     assert_eq!(&img.frames[1].1[..4], &[0, 0, 240, 255]);
+}
+
+#[test]
+#[ignore = "Downloads public 7TV animations"]
+fn live_wide_animations() {
+    for (name, id) in [
+        ("wideVIBE", "01GGFPGYZ000004XB2WH9DEQF5"),
+        ("xqcDance", "01JQFCAM13J6FP4FW9VNXGJ280"),
+        ("AlertTheCatStartsItsEngine", "01J08EFB980006QBT86J9820X1"),
+    ] {
+        let b = fetch(&format!("https://cdn.7tv.app/emote/{id}/1x.webp")).unwrap();
+        println!(
+            "{name} {}x{} - {} frames, {} ms",
+            b.w,
+            b.h,
+            b.frames.len(),
+            b.frames.last().unwrap().0
+        );
+        assert!(b.animated() && b.frames.iter().any(|(_, pixels)| *pixels != b.frames[0].1));
+        assert!(b.extra <= EMOTE_FRAME_BUDGET);
+    }
 }

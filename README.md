@@ -83,6 +83,10 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
 
+## Twitch moderation
+
+When Twitch reports a timeout, chat shows the username and duration. Bans get a separate notice. Removed messages still disappear from live and paused history.
+
 ## Twitch badges
 
 Hover over a badge beside a username to see its name. **Settings → Appearance → User badges** shows or hides them. Badge images load as messages become visible and share the bounded emote cache.
@@ -213,7 +217,7 @@ Signing in or reconnecting restarts the relevant feeds and can clear chat histor
 
 [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) over TLS supplies native emote ranges, names and colors. Signed-in Twitch requests use Helix. Guest lookups use the public channel name with DecAPI for viewer counts and the public channel ID with `emotes.adamcy.pl` for native channel emotes. The app can also fall back to the public emote directory when Helix is unavailable. These third-party lookups receive no Twitch login token. Twitch channels also load global and channel catalogs from 7TV and BetterTTV, including FrankerFaceZ via BetterTTV. [Chatterino's service list](https://wiki.chatterino.com/Third_party_services/) informed these choices. Guest services can change without notice.
 
-The picker fetches images on demand for visible emotes. Small GIF and animated WebP emotes share a 4 MB budget for extra frames. Oversized emotes and exhausted budgets fall back to still images or shorter loops. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
+The picker fetches images on demand for visible emotes. GIF and animated WebP emotes, including wide 7TV images, share a 4 MB budget for extra frames. Longer animations can skip frames to preserve timing. Very large files or an exhausted budget can still produce a shorter loop or a still image. No zero-width stacking, badge parity, moderation tools, video or side-by-side splits yet.
 
 The default history is 350 messages per source. Combined chat uses the same display limit. The app supports eight sources, up to 192 cached images and bounded worker queues. The working set varies with resolution, channel activity and emotes and can exceed the 50 MB target.
 
