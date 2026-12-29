@@ -270,6 +270,7 @@ unsafe extern "system" fn composer_proc(
     result
 }
 struct Room {
+    badges: crate::badges::Catalog,
     limit: usize,
     catalog: crate::catalog::Catalog,
     metrics: crate::metrics::Metrics,
@@ -321,6 +322,7 @@ impl Room {
         events: Receiver<Event>,
     ) -> Self {
         Self {
+            badges: Default::default(),
             limit: settings::DEFAULT_LIMIT,
             glide: Glide::default(),
             arrivals: 0,
@@ -380,6 +382,7 @@ impl Room {
                         self.lines.pop_front();
                     }
                 }
+                Event::Badges(u) => self.badges.apply(u),
                 Event::Status(t) => self.status = t,
                 Event::Emotes(m) => {
                     for e in &m {
@@ -981,6 +984,7 @@ impl App {
             tabs::paint(dc, w, &self.rooms, self.active, self.small, self.tab_hover);
         }
         self.animating = false;
+        let mut badge_hint = None;
         self.selection.spans.clear();
         self.message_buttons.clear();
         if let Some(r) = self.rooms.get_mut(self.active) {
@@ -1026,20 +1030,25 @@ impl App {
                 .skip(r.scroll.offset as usize)
             {
                 let source = l.origin.unwrap_or(r.site);
-                let icons = if source == r.site {
-                    &r.icons
-                } else {
-                    &r.linked.iter().find(|s| s.site == source).unwrap().icons
-                };
+                let source_room = r.source(source).unwrap();
+                let icons = &source_room.icons;
                 let personal =
                     self.prefs.highlights && replies::personal(l, &self.logins[source as usize]);
                 let lineh = self.size + self.prefs.spacing();
                 let mut spans = Vec::new();
-                let mut x = if self.prefs.badges && (l.moderator || l.subscriber) {
-                    14 + self.size
+                let badge_size = self.size.clamp(16, 32);
+                let count = if self.prefs.badges {
+                    source_room.badges.list(l).count()
                 } else {
-                    14
+                    0
                 };
+                let fallback = self.prefs.badges && count == 0 && (l.moderator || l.subscriber);
+                let mut x = 14
+                    + if fallback {
+                        self.size
+                    } else {
+                        count as i32 * (badge_size + 3)
+                    };
                 if r.combined {
                     x += self.size + 5;
                 }
@@ -1107,7 +1116,7 @@ impl App {
                     bottom += (height as f32 * r.scroll.offset.fract()).round() as i32;
                 }
                 bottom -= height;
-                rows.push((l, bottom, height, spans, personal));
+                rows.push((l, bottom, height, spans, personal, fallback));
                 if bottom + cap < 94 {
                     break;
                 }
@@ -1121,7 +1130,7 @@ impl App {
             }
             let shift = self.frozen_shift;
             let lineh = self.size + self.prefs.spacing();
-            for (l, base, height, spans, personal) in rows {
+            for (l, base, height, spans, personal, fallback) in rows {
                 let bottom = base + shift;
                 if bottom >= edge {
                     continue;
@@ -1154,10 +1163,44 @@ impl App {
                     );
                     badge_x += self.size + 5;
                 }
-                if self.prefs.badges && l.moderator {
+                if fallback && l.moderator {
                     glyph::sword(dc, badge_x, bottom + 3 + lineh / 2, badge, 0x64e680)
-                } else if self.prefs.badges && l.subscriber {
+                } else if fallback && l.subscriber {
                     glyph::star(dc, badge_x, bottom + 3 + lineh / 2, badge, 0xd09cff, true)
+                }
+                if self.prefs.badges && !fallback && bottom + lineh + 3 >= 94 {
+                    let source = r.source(l.origin.unwrap_or(r.site)).unwrap();
+                    let size = self.size.clamp(16, 32);
+                    let by = bottom + 3 + (lineh - size) / 2;
+                    let mut bx = badge_x - self.size / 2;
+                    for item in source.badges.list(l) {
+                        if let Some(b) = self.cache.get(&item.url) {
+                            self.animating |= b.animated();
+                            // FrankerFaceZ supplies transparent artwork for the role tile.
+                            if item
+                                .url
+                                .starts_with("https://cdn.frankerfacez.com/room-badge/")
+                            {
+                                let bg = if item.title == "Moderator" {
+                                    0x00ad03
+                                } else {
+                                    0xe005b9
+                                };
+                                rect(dc, bx, by, size, size, bg);
+                            }
+                            icon(dc, b, bx, by, size, size);
+                        } else {
+                            glyph::star(dc, bx + size / 2, by + size / 2, badge, MUTED, false);
+                        }
+                        if let Some((px, py)) = self.pointer
+                            && (bx..bx + size).contains(&px)
+                            && (by..by + size).contains(&py)
+                            && py < edge - banner
+                        {
+                            badge_hint = Some((bx, by, size, item.title.clone()));
+                        }
+                        bx += size + 3;
+                    }
                 }
                 for (index, (x, row, width, word, bold, tagged, url)) in
                     spans.into_iter().enumerate()
@@ -1369,6 +1412,24 @@ impl App {
 
         if self.picker.open {
             self.draw_picker(dc, w, h);
+        }
+        if let Some((bx, by, size, title)) = badge_hint
+            && self.card.is_none()
+            && !self.picker.open
+        {
+            SelectObject(dc, self.small);
+            let mut extent = SIZE::default();
+            GetTextExtentPoint32W(
+                dc,
+                wide(&title).as_ptr(),
+                title.encode_utf16().count() as i32,
+                &mut extent,
+            );
+            let width = (extent.cx + 24).min(w - 16);
+            let x = bx.clamp(8, (w - width - 8).max(8));
+            let y = if by >= 132 { by - 36 } else { by + size + 5 };
+            round(dc, x, y, width, 31, 7, 0x25262d, 0x50515d);
+            label(dc, x + 8, y, width - 16, 31, &title, WHITE, true);
         }
         if self.card.is_some() {
             self.draw_profile(dc, w, h);

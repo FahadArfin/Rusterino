@@ -83,6 +83,14 @@ Save `Rusterino.exe` in a writable folder and open it. Check the [release notes]
 
 Ordinary launches remember channels, the selected tab and zoom in `%LOCALAPPDATA%\Rusterino\tabs.txt`. To try temporary channels, run `rusterino.exe twitch:xqc kick:xqc`. Messages and drafts stay in memory only.
 
+## Twitch badges
+
+Hover over a badge beside a username to see its name. **Settings → Appearance → User badges** shows or hides them. Badge images load as messages become visible and share the bounded emote cache.
+
+- Signed-in Twitch chat uses Twitch’s global and channel catalogs, including custom subscriber and Bits tiers. Guest chat uses a smaller public catalog.
+- FrankerFaceZ moderator and VIP artwork takes precedence when a channel supplies it.
+- 7TV community badges appear when the channel’s live event feed announces them. A viewer’s badge may be missing until their presence updates. Rusterino doesn’t look up each chatter individually.
+
 ## Viewer profiles
 
 Click a sender’s **name** to open their profile. Click the **message text** for the usual Reply and Copy controls. The card shows recent messages from that account on the selected platform in this channel, newest first. Scroll with the wheel or arrow keys. Press **Esc** or click outside to close it.

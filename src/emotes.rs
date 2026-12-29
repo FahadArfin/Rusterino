@@ -192,6 +192,7 @@ pub fn catalog(id: &str, tx: SyncSender<Event>, login: Login) {
         }
     };
     std::thread::scope(|scope| {
+        scope.spawn(|| crate::badges::catalog(room, &tx, &login));
         scope.spawn(|| publish(&|id| twitch(id, &login)));
         scope.spawn(|| publish(&|id| betterttv(id, true)));
         scope.spawn(|| publish(&|id| betterttv(id, false)));

@@ -141,7 +141,7 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Appearance,
         Badges,
         "User badges",
-        "Show moderator and subscriber icons",
+        "Show role, subscriber and community badges",
     ),
     (
         Chat,

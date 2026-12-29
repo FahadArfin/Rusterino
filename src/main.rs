@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod auth;
+mod badges;
 mod catalog;
 mod chat;
 mod emotes;

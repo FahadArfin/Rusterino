@@ -95,6 +95,7 @@ pub struct Line {
     pub sub_months: u16,
     pub moderator: bool,
     pub subscriber: bool,
+    pub badges: Box<str>,
     pub local_echo: bool,
     // Only newly received viewer messages participate in live suggestions.
     pub live: Option<(Instant, String)>,
@@ -133,6 +134,7 @@ pub enum Event {
     Chat(Line),
     Status(String),
     Emotes(Vec<crate::catalog::Entry>),
+    Badges(crate::badges::Update),
     Remove(String),
     Clear(String),
 }
@@ -251,6 +253,9 @@ impl Session {
         }
         send(format!("JOIN #{}", self.room))?;
         let mut loaded = false;
+        let mut my_badges = String::new();
+        let mut my_id = String::new();
+        let mut _listener = None;
         let mut seen = Instant::now();
         let mut validated = Instant::now();
         loop {
@@ -265,7 +270,12 @@ impl Session {
                 if !self.login.token.is_empty() {
                     ws.send(Message::text(msg.twitch(&self.room)))
                         .map_err(|_| "Send failed • reconnecting")?;
-                    self.emit(Event::Chat(Line::outgoing_echo(&self.login.name, msg.text)))?;
+                    let mut line = Line::outgoing_echo(&self.login.name, msg.text);
+                    line.badges = my_badges.as_str().into();
+                    if !my_id.is_empty() {
+                        line.initial_user = Some(my_id.as_str().into());
+                    }
+                    self.emit(Event::Chat(line))?;
                 }
             }
             let frame = match ws.read() {
@@ -302,10 +312,15 @@ impl Session {
                 let cmd = fields.next().unwrap_or_default();
                 let body = rest.split_once(" :").map(|p| p.1).unwrap_or_default();
                 match cmd {
+                    "GLOBALUSERSTATE" => my_id = tag(tags, "user-id").to_owned(),
+                    "USERSTATE" => my_badges = tag(tags, "badges").to_owned(),
                     "ROOMSTATE" | "PRIVMSG" if !loaded => {
                         loaded = true;
                         self.status("Connected")?;
                         let id = tag(tags, "room-id").to_owned();
+                        if id.parse::<u64>().is_ok() {
+                            _listener = Some(crate::badges::listen(id.clone(), self.tx.clone()));
+                        }
                         let tx = self.tx.clone();
                         let login = self.login.clone();
                         thread::spawn(move || crate::emotes::catalog(&id, tx, login));
@@ -502,6 +517,7 @@ fn parse_line(tags: &str, prefix: &str, text: &str) -> Line {
             .unwrap_or_default()
             .into(),
         reply_login: tag(tags, "reply-parent-user-login").into(),
+        badges: tag(tags, "badges").into(),
         moderator: tag(tags, "mod") == "1",
         subscriber: tag(tags, "subscriber") == "1",
         sub_months: tag(tags, "badge-info")
@@ -550,11 +566,12 @@ mod tests {
     #[test]
     fn twitch_profile_tags() {
         let line = parse_line(
-            "user-id=147;subscriber=1;badge-info=subscriber/98;display-name=Alice",
+            "user-id=147;badges=subscriber/96,bits/100,vip/1;subscriber=1;badge-info=subscriber/98;display-name=Alice",
             ":alice!alice",
             "hello",
         );
         assert_eq!(line.author_id(), "147");
+        assert_eq!(&*line.badges, "subscriber/96,bits/100,vip/1");
         assert_eq!(line.sub_months, 98);
         assert!(line.subscriber);
     }
