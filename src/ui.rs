@@ -1288,29 +1288,12 @@ impl App {
                         },
                     );
                     let c = if bold {
-                        if l.color == 0 {
-                            // Preserve the previous color seed without showing the echo label.
-                            let seed = if l.local_echo { " · local" } else { "" };
-                            [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9][l
-                                .name
-                                .bytes()
-                                .chain(seed.bytes())
-                                .map(usize::from)
-                                .sum::<usize>()
-                                % 5]
-                        } else {
-                            let [_, red, green, blue] = l.color.to_be_bytes();
-                            let brightness = (red as u32 * 3 + green as u32 * 6 + blue as u32) / 10;
-                            let lift = 145u32.saturating_sub(brightness) as u8;
-                            u32::from_be_bytes([
-                                0,
-                                red.saturating_add(lift),
-                                green.saturating_add(lift),
-                                blue.saturating_add(lift),
-                            ])
-                        }
+                        replies::name_color(l)
                     } else if tagged {
-                        if personal { 0x9cd6ff } else { 0xa7bfff }
+                        let fallback = if personal { 0x9cd6ff } else { 0xa7bfff };
+                        r.source(l.origin.unwrap_or(r.site))
+                            .and_then(|source| replies::mention_color(source, &word))
+                            .unwrap_or(fallback)
                     } else if l.name.is_empty() {
                         MUTED
                     } else {

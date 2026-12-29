@@ -16,6 +16,52 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
 }
 
+pub(super) fn name_color(l: &Line) -> u32 {
+    if l.color == 0 {
+        // Preserve the previous color seed without showing the echo label.
+        let seed = if l.local_echo { " · local" } else { "" };
+        [0x79d7ff, 0xf3ad86, 0xd7a6ff, 0x70deb9, 0xfe94b9][l
+            .name
+            .bytes()
+            .chain(seed.bytes())
+            .map(usize::from)
+            .sum::<usize>()
+            % 5]
+    } else {
+        let [_, red, green, blue] = l.color.to_be_bytes();
+        let brightness = (red as u32 * 3 + green as u32 * 6 + blue as u32) / 10;
+        let lift = 145u32.saturating_sub(brightness) as u8;
+        u32::from_be_bytes([
+            0,
+            red.saturating_add(lift),
+            green.saturating_add(lift),
+            blue.saturating_add(lift),
+        ])
+    }
+}
+
+// Use the same platform's recent senders, including paused history. No
+// persistent user directory or network lookup is needed for a mention.
+pub(super) fn mention_color(source: &Room, word: &str) -> Option<u32> {
+    let target = mention(word)?;
+    let matches = |handle: &str| {
+        let handle = handle.trim_start_matches('@');
+        handle.eq_ignore_ascii_case(target)
+            || (!target.is_ascii()
+                && handle
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .eq(target.chars().flat_map(char::to_lowercase)))
+    };
+    source
+        .lines
+        .iter()
+        .rev()
+        .chain(source.held.iter().rev())
+        .find(|line| !line.name.is_empty() && (matches(&line.sender_login) || matches(&line.name)))
+        .map(name_color)
+}
+
 pub(super) fn personal(line: &Line, login: &Login) -> bool {
     if login.token.is_empty() || login.name.is_empty() || line.name.is_empty() {
         return false;
@@ -265,6 +311,49 @@ mod tests {
         assert_eq!(
             Range(Point(0, 0), Point(0, usize::MAX)).text([&line]),
             "viewer: hello"
+        );
+    }
+    #[test]
+    fn mentions_use_the_latest_matching_sender_color_in_their_own_chat() {
+        let room =
+            |site| Room::with_channels(site, "demo".into(), sync_channel(1).0, sync_channel(1).1);
+        let mut chat = room(Site::Twitch);
+        let mut other = room(Site::Kick);
+        let user = Line {
+            name: "Lewwy".into(),
+            sender_login: "lew_login".into(),
+            color: 0xff0080,
+            ..Default::default()
+        };
+        chat.held.push_back(Line {
+            name: user.name.clone(),
+            color: 0xff0000,
+            ..Default::default()
+        });
+        assert_eq!(
+            mention_color(&chat, "@lewwy"),
+            Some(name_color(&chat.held[0]))
+        );
+        let expected = name_color(&user);
+        assert_ne!(expected, user.color);
+        chat.lines.push_back(user);
+        for word in ["@Lewwy", "@LEWWY,", "(@lew_login)!"] {
+            assert_eq!(mention_color(&chat, word), Some(expected));
+        }
+        for word in ["@Lewwy2", "@lew", "Lewwy", "a@Lewwy"] {
+            assert_eq!(mention_color(&chat, word), None);
+        }
+        let user = Line {
+            name: "@Lewwy".into(),
+            ..Default::default()
+        };
+        let fallback = name_color(&user);
+        other.lines.push_back(user);
+        chat.linked.push(other);
+        assert_eq!(mention_color(&chat, "@Lewwy"), Some(expected));
+        assert_eq!(
+            mention_color(chat.source(Site::Kick).unwrap(), "@Lewwy"),
+            Some(fallback)
         );
     }
     #[test]

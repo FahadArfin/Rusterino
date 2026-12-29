@@ -770,7 +770,7 @@ impl App {
                             23,
                             word,
                             if replies::mention(word).is_some() {
-                                0xa7cfff
+                                replies::mention_color(source, word).unwrap_or(0xa7cfff)
                             } else {
                                 WHITE
                             },
