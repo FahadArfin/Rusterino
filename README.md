@@ -138,6 +138,7 @@ Click the **smiley** in the message field. The picker opens above your draft whi
 | Preview | Hover over an emote to see its image, name and provider. Supported animations play within the memory budget. |
 | Insert | Click an emote to place its code at the cursor or replace selected text. **Shift+click** keeps the picker open for more. **Esc** closes it. |
 | Save a favorite | Right-click the emote or click the star in the preview. Repeat to remove it. |
+| Find a Twitch command | Type **/** at the start of a draft. Read the descriptions, then press **Tab** or click to insert the selected command. **Esc** closes the list. |
 | Mention someone | Type `@` for recent chatters in the channel you’re sending to. Filter by handle or display name, then use ↑ / ↓ and **Tab**, or click to insert. **Esc** dismisses the list. |
 | Complete an emote | Type three or more characters such as `pepe` to preview matching channel and global emotes. Use ↑ or ↓ to choose, **Tab** or click to insert, and **Esc** to dismiss. **Tab** and **Shift+Tab** cycle through matching prefixes after insertion. |
 
@@ -160,6 +161,19 @@ Open **Settings → Messages → Adaptive pause**. The setting applies to all ta
 Five matching messages within a second can trigger a longer break. A thin blue line above the input counts down longer breaks. Incoming messages continue to arrive, then scroll into view together. Combined tabs count all displayed sources. Polling services may deliver several messages at once.
 
 **Pause on hover** is independent and off by default. Rest the pointer over a message for a quarter second to hold incoming chat until you move away. Scroll up to take manual control. **End** returns to live chat.
+
+## Twitch slash commands
+
+Type **/** to browse commands. **Tab** fills in the command. Add arguments, then press **Enter**. Type **@** after the space to choose a recent chatter.
+
+| Example | What it does |
+| --- | --- |
+| /me waves | Sends an action message |
+| /timeout @name 30 spam | Times someone out for 30 seconds. Omitting the duration defaults to 600 seconds. |
+| /ban @name spam | Bans someone indefinitely. The reason is optional. |
+| /unban @name | Removes a ban or timeout |
+
+For moderation, select **Settings → Accounts → Twitch moderation → Authorize**. This optional Twitch sign-in requests the additional **moderator:manage:banned_users** permission and replaces the active Twitch login on success. You must be a moderator or broadcaster in the destination channel. Check the account, user and channel in the confirmation before approving. Moderation commands go directly to Twitch’s moderation API and never appear as ordinary chat messages.
 
 ## Live Tab suggestions
 

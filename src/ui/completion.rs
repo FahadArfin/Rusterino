@@ -322,6 +322,20 @@ fn handle_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '·')
 }
 
+fn command_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
+    let word = current_word(text, caret.clone())?;
+    let start = caret.start - word.len();
+    if !text[..start].trim().is_empty()
+        || !word
+            .strip_prefix('/')?
+            .bytes()
+            .all(|c| c.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    Some((start..caret.start, word.to_ascii_lowercase()))
+}
+
 fn mention_word(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> {
     let word = current_word(text, caret.clone())?;
     let query = word.strip_prefix('@')?;
@@ -436,7 +450,15 @@ fn shortcode(text: &str, caret: Bytes<usize>) -> Option<(Bytes<usize>, String)> 
 
 const ROW: i32 = 36;
 impl Suggestions {
+    fn commands(&self) -> bool {
+        self.token
+            .as_ref()
+            .is_some_and(|(_, word)| word.starts_with('/'))
+    }
     fn entry<'a>(&self, room: Option<&'a Room>, row: usize) -> Option<&'a Entry> {
+        if self.commands() {
+            return None;
+        }
         let id = *self.ids.get(row)?;
         if let Some(revision) = self.revision {
             let catalog = &room?.catalog;
@@ -495,6 +517,11 @@ impl App {
         let token = if self.can_suggest() && GetWindowTextLengthW(self.input) > 0 {
             let text = read(self.input);
             selection(self.input, &text).and_then(|caret| {
+                if room.is_some_and(|r| r.site == Site::Twitch)
+                    && let Some(command) = command_word(&text, caret.clone())
+                {
+                    return Some(command);
+                }
                 mention_word(&text, caret.clone())
                     .or_else(|| shortcode(&text, caret.clone()))
                     .or_else(|| {
@@ -539,6 +566,7 @@ impl App {
         };
         menu.ids = match (&token, revision, catalog) {
             _ if mention.is_some() => Vec::new(),
+            (Some((_, query)), None, _) if query.starts_with('/') => commands::matches(query),
             (Some((_, query)), Some(_), Some(catalog)) => emote_matches(catalog, query),
             (Some((_, query)), None, _) => {
                 let mut ids = grid::emoji_matches(query);
@@ -572,8 +600,12 @@ impl App {
                 let Some(name) = menu
                     .people
                     .get(menu.selected)
-                    .map(|p| &p.mention)
-                    .or_else(|| entry.map(|e| &e.name))
+                    .map(|p| p.mention.as_str())
+                    .or_else(|| entry.map(|e| e.name.as_str()))
+                    .or_else(|| {
+                        menu.commands()
+                            .then(|| commands::COMMANDS[menu.ids[menu.selected]].0)
+                    })
                 else {
                     return false;
                 };
@@ -644,7 +676,9 @@ impl App {
         }
         round(dc, 8, top, width, height, 10, 0x191a20, 0x42434d);
         SelectObject(dc, self.small);
-        let header = if !menu.people.is_empty() {
+        let header = if menu.commands() {
+            "Commands".into()
+        } else if !menu.people.is_empty() {
             format!("People   {} / {}", menu.selected + 1, menu.len())
         } else if menu.revision.is_some() {
             format!("Emotes   {} / {}", menu.selected + 1, menu.ids.len())
@@ -669,6 +703,23 @@ impl App {
                 rect(dc, 14, y + 6, 3, ROW - 12, ACCENT);
             }
             SelectObject(dc, self.body_font);
+            if menu.commands() {
+                let (command, hint) = commands::COMMANDS[menu.ids[i]];
+                SelectObject(dc, self.small);
+                label(
+                    dc,
+                    26,
+                    y,
+                    106,
+                    ROW,
+                    command,
+                    if i == menu.selected { ACCENT } else { WHITE },
+                    false,
+                );
+                SelectObject(dc, self.body_font);
+                label(dc, 136, y, width - 144, ROW, hint, MUTED, false);
+                continue;
+            }
             if let Some(person) = menu.people.get(i) {
                 glyph::user(dc, 37, y + ROW / 2, 10, person.color);
                 let split = if person.detail.is_empty() {
@@ -856,4 +907,15 @@ fn mention_candidates_are_unique_and_ranked_by_match_then_recency() {
     }
     assert!(mention_word("@blue", 2..2).is_none());
     assert!(mention_word("@blue", 0..5).is_none());
+}
+
+#[test]
+fn slash_commands_only_at_draft_start() {
+    for text in ["in /me", "https://", "/ban @x", "//", "/timeout 30"] {
+        assert!(command_word(text, text.len()..text.len()).is_none());
+    }
+    assert_eq!(
+        command_word("  /TI @user", 5..5),
+        Some((2..5, "/ti".into()))
+    );
 }

@@ -88,7 +88,14 @@ pub fn validate(token: &str) -> Result<String> {
     }
     v["login"].as_str().map(String::from).ok_or(err)
 }
-pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
+fn twitch_scope(moderation: bool) -> &'static str {
+    if moderation {
+        "chat:read chat:edit moderator:manage:banned_users"
+    } else {
+        "chat:read chat:edit"
+    }
+}
+pub fn login(site: Site, moderation: bool, notice: impl Fn(String)) -> Result<Login> {
     let setup = match site {
         Site::Twitch => "Twitch sign-in needs a public client ID in API settings.",
         Site::Kick => "Kick sign-in needs a client ID and secret in API settings.",
@@ -100,7 +107,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
         return Err(setup);
     }
     if site == Site::Twitch && setting("TWITCH_DEVICE_FLOW") == "1" {
-        let scopes = "chat:read chat:edit";
+        let scopes = twitch_scope(moderation);
         let v: Value = HTTP
             .post("https://id.twitch.tv/oauth2/device")
             .send_form([("client_id", &*id), ("scopes", scopes)])
@@ -166,7 +173,7 @@ pub fn login(site: Site, notice: impl Fn(String)) -> Result<Login> {
     let state = URL_SAFE_NO_PAD.encode(&random[..32]);
     let verifier = URL_SAFE_NO_PAD.encode(&random[32..]);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
-    let url = authorization_url(site, &id, &redirect, &state, &challenge);
+    let url = authorization_url(site, &id, &redirect, &state, &challenge, moderation);
     notice(format!("Complete {site:?} sign-in in your browser"));
     open(url.as_str())?;
     let code = receive_callback(listener, &state)?;
@@ -459,11 +466,12 @@ fn authorization_url(
     redirect: &str,
     state: &str,
     challenge: &str,
+    moderation: bool,
 ) -> url::Url {
     let (endpoint, scope) = match site {
         Site::Twitch => (
             "https://id.twitch.tv/oauth2/authorize",
-            "chat:read chat:edit",
+            twitch_scope(moderation),
         ),
         Site::Kick => (
             "https://id.kick.com/oauth/authorize",
@@ -540,11 +548,19 @@ fn browser_sign_in_routes() {
         ),
     ] {
         assert_eq!(redirect_uri(site, port), redirect);
-        let url = authorization_url(site, "fixture", redirect, "nonce", "challenge");
+        let url = authorization_url(site, "fixture", redirect, "nonce", "challenge", false);
         assert_eq!(url.host_str(), Some(host));
         let q = url
             .query_pairs()
             .collect::<std::collections::HashMap<_, _>>();
+        assert!(!q["scope"].contains("moderator:"));
+        if site == Site::Twitch {
+            let url = authorization_url(site, "fixture", redirect, "nonce", "challenge", true);
+            assert!(
+                url.query_pairs()
+                    .any(|(k, v)| k == "scope" && v.contains("moderator:manage:banned_users"))
+            );
+        }
         assert_eq!(q["redirect_uri"], redirect);
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["state"], "nonce");

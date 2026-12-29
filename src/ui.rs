@@ -1,6 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 mod cache;
 mod chrome;
+mod commands;
 mod completion;
 mod emoji;
 mod glyph;
@@ -671,7 +672,13 @@ impl App {
         if t.is_empty() {
             return;
         }
-        let mut msg = if let Some(reply) = &r.reply {
+        if t.starts_with('/') && self.handle_command(t) {
+            return;
+        }
+        let r = &self.rooms[self.active];
+        let mut msg = if let Some(reply) = &r.reply
+            && !(r.site == Site::Twitch && t.starts_with('/'))
+        {
             reply.outgoing(t)
         } else {
             Outgoing {
@@ -731,7 +738,10 @@ impl App {
             self.say("Signed out");
             return;
         }
-        if self.pending {
+        self.start_sign_in(i, false);
+    }
+    unsafe fn start_sign_in(&mut self, i: usize, moderation: bool) {
+        if self.pending || self.refreshing[i] {
             self.say("Sign-in already in progress");
             return;
         }
@@ -739,7 +749,7 @@ impl App {
         self.say("Starting sign-in…");
         let tx = self.account_tx.clone();
         thread::spawn(move || {
-            let res = auth::login(SITES[i], |s| {
+            let res = auth::login(SITES[i], moderation, |s| {
                 let _ = tx.send(Account::Notice(s));
             });
             let _ = tx.send(Account::Done(i, res));
@@ -2572,6 +2582,9 @@ pub unsafe fn run() {
                     assert_eq!(read(input), "");
                     picker_test::check(&mut a);
                     assert!(out.try_recv().is_err());
+                    set(input, "/me waves");
+                    a.send(false);
+                    assert_eq!(out.try_recv().unwrap().text, "/me waves");
                     a.select(0);
                     let (cmd, other_out) = sync_channel(2);
                     let (events, rx) = sync_channel(2);

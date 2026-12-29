@@ -217,6 +217,26 @@ pub(super) unsafe fn check(a: &mut App) {
     assert!(!a.refresh_suggestions());
     a.rooms[0].lines = old_lines;
     a.rooms[0].held = old_held;
+    set(input, "/");
+    SendMessageW(input, 0xb1, 1, 1);
+    assert!(a.refresh_suggestions());
+    assert!(a.suggestion_key(40));
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "/timeout ");
+    set(input, "/ba @Luna spam");
+    SendMessageW(input, 0xb1, 3, 3);
+    assert!(a.key_with_modifiers(9, false, false));
+    assert_eq!(read(input), "/ban @Luna spam");
+    a.send(false);
+    assert_eq!(read(input), "/ban @Luna spam");
+    set(input, "/timeout @Luna 0");
+    a.send(false);
+    assert_eq!(read(input), "/timeout @Luna 0");
+    set(input, "/m");
+    SendMessageW(input, 0xb1, 2, 2);
+    assert!(a.refresh_suggestions());
+    assert!(a.suggestion_click(40, 640 - COMPOSER_HEIGHT - 24, 640, 640));
+    assert_eq!(read(input), "/me ");
     set(input, "unmatched");
     a.refresh_suggestions();
 }

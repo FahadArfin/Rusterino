@@ -1,0 +1,252 @@
+use super::*;
+use serde_json::{Value, json};
+
+pub(super) const COMMANDS: &[(&str, &str)] = &[
+    ("/me", "Send an action in chat"),
+    ("/timeout", "Mute a user for a set time"),
+    ("/ban", "Ban a user until unbanned"),
+    ("/unban", "Lift a ban or timeout"),
+];
+
+pub(super) fn matches(prefix: &str) -> Vec<usize> {
+    COMMANDS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (name, _))| name.starts_with(prefix).then_some(i))
+        .collect()
+}
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    Ban,
+    Timeout(u32),
+    Unban,
+}
+#[derive(Debug, PartialEq)]
+struct Request<'a> {
+    target: &'a str,
+    action: Action,
+    reason: String,
+}
+fn parse(text: &str) -> Result<Option<Request<'_>>> {
+    let mut words = text.split_whitespace();
+    let cmd = words.next().unwrap_or_default();
+    let user = words.next().unwrap_or_default();
+    if cmd == "/me" {
+        return if user.is_empty() {
+            Err("Usage • /me action")
+        } else {
+            Ok(None)
+        };
+    }
+    let action = match cmd {
+        "/ban" => Action::Ban,
+        "/timeout" => {
+            let seconds = words
+                .next()
+                .unwrap_or("600")
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=1_209_600).contains(n))
+                .ok_or("Usage • /timeout @user seconds [reason]")?;
+            Action::Timeout(seconds)
+        }
+        "/unban" => Action::Unban,
+        _ => return Err("Unknown command • Type / to see available commands"),
+    };
+    let target = user.strip_prefix('@').unwrap_or(user);
+    if target.is_empty()
+        || target.len() > 25
+        || !target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(match action {
+            Action::Timeout(_) => "Usage • /timeout @user [seconds] [reason]",
+            Action::Ban => "Usage • /ban @user [reason]",
+            Action::Unban => "Usage • /unban @user",
+        });
+    }
+    let reason = words.collect::<Vec<_>>().join(" ");
+    if action == Action::Unban && !reason.is_empty() {
+        return Err("Usage • /unban @user");
+    }
+    if reason.chars().count() > 500 {
+        return Err("Moderation reason exceeds 500 characters");
+    }
+    Ok(Some(Request {
+        target,
+        action,
+        reason,
+    }))
+}
+
+impl Request<'_> {
+    fn body(&self, id: &str) -> Value {
+        let mut data = json!({"user_id":id});
+        if let Action::Timeout(seconds) = self.action {
+            data["duration"] = json!(seconds);
+        }
+        if !self.reason.is_empty() {
+            data["reason"] = json!(self.reason);
+        }
+        json!({"data":data})
+    }
+    fn execute(&self, channel: &str, login: &Login) -> Result<()> {
+        let auth = format!("Bearer {}", login.token);
+        let users: Value = HTTP
+            .get("https://api.twitch.tv/helix/users")
+            .header("Client-Id", &login.client)
+            .header("Authorization", &auth)
+            .query("login", channel)
+            .query("login", &login.name)
+            .query("login", self.target)
+            .call()
+            .map_err(|_| "Cannot look up Twitch accounts")?
+            .body_mut()
+            .read_json()
+            .map_err(|_| "Invalid Twitch response")?;
+        let id = |name: &str| {
+            users["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|u| s(&u["login"]).eq_ignore_ascii_case(name))
+                .and_then(|u| u["id"].as_str())
+                .filter(|v| !v.is_empty())
+                .ok_or("Twitch user not found")
+        };
+        let owner = id(channel)?;
+        let moderator = id(&login.name)?;
+        let target = id(self.target)?;
+        let url = "https://api.twitch.tv/helix/moderation/bans";
+        let response = if self.action == Action::Unban {
+            HTTP.delete(url)
+                .header("Client-Id", &login.client)
+                .header("Authorization", &auth)
+                .query("broadcaster_id", owner)
+                .query("moderator_id", moderator)
+                .query("user_id", target)
+                .call()
+        } else {
+            HTTP.post(url)
+                .header("Client-Id", &login.client)
+                .header("Authorization", &auth)
+                .query("broadcaster_id", owner)
+                .query("moderator_id", moderator)
+                .send_json(self.body(target))
+        };
+        match response {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::StatusCode(401)) => {
+                Err("Authorize Twitch moderation in Settings → Accounts")
+            }
+            Err(ureq::Error::StatusCode(403)) => Err("Moderator access required in this channel"),
+            Err(ureq::Error::StatusCode(_)) => Err("Twitch rejected this moderation action"),
+            Err(_) => Err("Result unknown • Check Twitch before retrying"),
+        }
+    }
+}
+
+impl App {
+    // Only /me is sent to IRC. Consume moderation commands even on error.
+    pub(super) unsafe fn handle_command(&mut self, text: &str) -> bool {
+        let room = &self.rooms[self.active];
+        if room.site != Site::Twitch {
+            let first = text.split_whitespace().next().unwrap_or_default();
+            if !COMMANDS
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(first))
+            {
+                return false;
+            }
+            self.say("Slash commands are available in Twitch chats");
+            return true;
+        }
+        let request = match parse(text) {
+            Err(msg) => {
+                self.say(msg);
+                return true;
+            }
+            Ok(None) => return false,
+            Ok(Some(request)) => request,
+        };
+        let channel = room.name.clone();
+        let login = self.logins[Site::Twitch as usize].clone();
+        let action = match request.action {
+            Action::Ban => format!("Ban @{} indefinitely", request.target),
+            Action::Timeout(seconds) => {
+                format!("Time out @{} for {seconds} seconds", request.target)
+            }
+            Action::Unban => format!("Lift the ban or timeout for @{}", request.target),
+        };
+        let mut prompt = format!("{action} in #{channel} as {}?", login.name);
+        if !request.reason.is_empty() {
+            prompt.push_str(&format!("\n\nReason: {}", request.reason));
+        }
+        if self.testing
+            || MessageBoxW(
+                self.hw,
+                wide(&prompt).as_ptr(),
+                wide("Twitch moderation").as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2,
+            ) != IDYES
+        {
+            return true;
+        }
+        let tx = self.account_tx.clone();
+        let text = text.to_owned();
+        thread::spawn(move || {
+            if let Ok(Some(request)) = parse(&text) {
+                let result = request.execute(&channel, &login);
+                let msg = match result {
+                    Ok(()) => format!("#{channel} • {action} ✓"),
+                    Err(error) => format!("#{channel} • {error}"),
+                };
+                let _ = tx.send(Account::Notice(msg));
+            }
+        });
+        set(self.input, "");
+        self.suggestions = Default::default();
+        self.say("Sending moderation request…");
+        true
+    }
+}
+
+#[test]
+fn command_validation() {
+    assert_eq!(matches("/"), [0, 1, 2, 3]);
+    assert_eq!(matches("/ti"), [1]);
+    assert_eq!(parse("/me waves"), Ok(None));
+    for invalid in [
+        "/",
+        "/me",
+        "/ban",
+        "/ban @@abc",
+        "/timeout abc 0",
+        "/timeout abc 1209601",
+        "/timeout abc bad",
+        "/unban a b",
+        "/unknown",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    let req = parse("/timeout @alice 15 repeated spam").unwrap().unwrap();
+    assert_eq!(req.target, "alice");
+    assert_eq!(
+        req.body("42"),
+        json!({"data":{"user_id":"42","duration":15,"reason":"repeated spam"}})
+    );
+    assert_eq!(
+        parse("/timeout alice").unwrap().unwrap().action,
+        Action::Timeout(600)
+    );
+    assert_eq!(
+        parse("/ban alice").unwrap().unwrap().body("42"),
+        json!({"data":{"user_id":"42"}})
+    );
+    assert_eq!(
+        parse("/unban alice").unwrap().unwrap().action,
+        Action::Unban
+    );
+}

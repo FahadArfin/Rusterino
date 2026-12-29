@@ -136,6 +136,7 @@ enum Item {
     HistorySize,
     Wheel,
     LoginTo(usize),
+    Moderation,
     Api,
     Reconnect,
     Updates,
@@ -238,6 +239,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         LoginTo(2),
         "YouTube",
         "Sign in through your browser",
+    ),
+    (
+        Accounts,
+        Moderation,
+        "Twitch moderation",
+        "Optional sign-in for bans and timeouts",
     ),
     (Accounts, Api, "API settings", "Edit provider configuration"),
     (
@@ -563,6 +570,7 @@ impl App {
             } else {
                 "Sign out"
             }),
+            Moderation => Button("Authorize"),
             Api => Button("Open"),
             Reconnect => Button("Reconnect"),
             Updates => Button("Check now"),
@@ -605,7 +613,7 @@ impl App {
                     room.set_limit(p.limit);
                 }
             }
-            LoginTo(_) | Api | Reconnect | Updates => {
+            LoginTo(_) | Moderation | Api | Reconnect | Updates => {
                 if let LoginTo(i) = key
                     && !self.logins[i].token.is_empty()
                 {
@@ -623,6 +631,7 @@ impl App {
                 self.close_panel();
                 match key {
                     LoginTo(i) => self.toggle_account(i),
+                    Moderation => self.start_sign_in(0, true),
                     Api => {
                         auth::settings();
                         self.say("Save providers.json, then sign in or reconnect");
@@ -1242,7 +1251,14 @@ pub(super) unsafe fn check(a: &mut App) {
     );
     a.paint(dc, 480, 320);
     set(a.panel.find, "twitch");
-    assert_eq!(a.panel.rows().len(), 1);
+    assert_eq!(
+        a.panel
+            .rows()
+            .into_iter()
+            .map(|i| ITEMS[i].1)
+            .collect::<Vec<_>>(),
+        [LoginTo(0), Moderation]
+    );
     a.panel_key(27, false);
     assert!(a.panel.open);
     a.panel_key(27, false);
