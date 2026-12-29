@@ -78,14 +78,14 @@ impl Prefs {
     }
     pub fn badge_size(&self, text_size: i32) -> i32 {
         if self.badge_px == 0 {
-            text_size.clamp(16, 32)
+            (text_size + 4).clamp(22, 36)
         } else {
             self.badge_px
         }
     }
     pub fn emote_height(&self, text_size: i32) -> i32 {
         if self.emote_px == 0 {
-            ((text_size * 9 + 2) / 4).clamp(48, 80)
+            (text_size * 2).max(40)
         } else {
             self.emote_px
         }
@@ -164,13 +164,13 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Appearance,
         EmoteSize,
         "Emote size",
-        "Auto scales with text from 48 to 80 px.",
+        "Auto scales with text from 40 to 72 px.",
     ),
     (
         Appearance,
         BadgeSize,
         "Badge size",
-        "Auto scales with text from 16 to 32 px.",
+        "Auto scales with text from 22 to 36 px.",
     ),
     (
         Appearance,
@@ -1346,19 +1346,21 @@ mod tests {
         assert_eq!(p.emote_height(36), 48);
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
-        assert_eq!(old.badge_size(10), 16);
-        assert_eq!(old.badge_size(18), 18);
-        assert_eq!(old.badge_size(36), 32);
-        assert_eq!(old.emote_height(18), 48);
-        assert_eq!(old.emote_height(36), 80);
+        assert_eq!(old.badge_size(10), 22);
+        assert_eq!(old.badge_size(16), 22);
+        assert_eq!(old.emote_height(16), 40);
+        assert_eq!(old.badge_size(18), 22);
+        assert_eq!(old.badge_size(36), 36);
+        assert_eq!(old.emote_height(18), 40);
+        assert_eq!(old.emote_height(36), 72);
         fs::write(
             &file,
             br#"{"badge_px":999,"emote_px":999,"wheel":-30,"family":900,"limit":99999}"#,
         )
         .unwrap();
         let p = Prefs::from_path(&file);
-        assert_eq!(p.badge_size(27), 27);
-        assert_eq!(p.emote_height(27), 61);
+        assert_eq!(p.badge_size(27), 31);
+        assert_eq!(p.emote_height(27), 54);
         assert_eq!((p.wheel, p.font(), p.limit), (1, "Consolas", DEFAULT_LIMIT));
         fs::remove_file(file).unwrap();
     }
