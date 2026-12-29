@@ -618,7 +618,7 @@ impl App {
         };
         menu.ids = match (&token, list, revision, catalog) {
             _ if mention.is_some() => Vec::new(),
-            (Some((_, query)), Some(kind), _, _) => kind.matches(query, &self.prefs.reasons),
+            (Some((_, query)), Some(kind), _, _) => kind.matches(query, &self.prefs),
             (Some((_, query)), None, Some(_), Some(catalog)) => emote_matches(catalog, query),
             (Some((_, query)), None, None, _) => {
                 let mut ids = grid::emoji_matches(query);
@@ -656,7 +656,7 @@ impl App {
                     .or_else(|| entry.map(|e| e.name.as_str()))
                     .or_else(|| {
                         menu.list
-                            .and_then(|kind| kind.row(menu.ids[menu.selected], &self.prefs.reasons))
+                            .and_then(|kind| kind.row(menu.ids[menu.selected], &self.prefs))
                             .map(|row| row.0)
                     })
                 else {
@@ -772,7 +772,7 @@ impl App {
             }
             SelectObject(dc, self.body_font);
             if let Some(list) = menu.list {
-                let Some((command, hint)) = list.row(menu.ids[i], &self.prefs.reasons) else {
+                let Some((command, hint)) = list.row(menu.ids[i], &self.prefs) else {
                     continue;
                 };
                 if list == commands::List::Reason {
@@ -800,7 +800,7 @@ impl App {
                     false,
                 );
                 SelectObject(dc, self.body_font);
-                label(dc, 136, y, width - 144, ROW, hint, MUTED, false);
+                label(dc, 136, y, width - 144, ROW, &hint, MUTED, false);
                 continue;
             }
             if let Some(person) = menu.people.get(i) {

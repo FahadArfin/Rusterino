@@ -26,6 +26,7 @@ pub(super) struct Prefs {
     pub highlights: bool,
     pub suggestions: bool,
     pub reasons: Vec<String>,
+    pub durations: Vec<String>,
     pub emotes: bool,
 }
 fn default_reasons() -> Vec<String> {
@@ -71,6 +72,7 @@ impl Default for Prefs {
             highlights: true,
             suggestions: true,
             reasons: default_reasons(),
+            durations: commands::default_durations(),
             emotes: true,
         }
     }
@@ -94,6 +96,10 @@ impl Prefs {
             p.badge_px = 0;
         }
         p.reasons = reason_lines(&p.reasons.join("\r\n")).unwrap_or_else(default_reasons);
+        p.durations = commands::duration_lines(&p.durations.join("\r\n"))
+            .ok()
+            .filter(|v| v.join("\r\n").len() <= 900)
+            .unwrap_or_else(commands::default_durations);
         p.theme = p.theme.min(THEMES.len() - 1);
         p.family = p.family.min(FONTS.len() - 1);
         p.density = p.density.min(DENSITY.len() - 1);
@@ -170,6 +176,7 @@ enum Item {
     LoginTo(usize),
     Moderation,
     Reasons,
+    Durations,
     Api,
     Reconnect,
     Updates,
@@ -284,6 +291,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Reasons,
         "Moderation reasons",
         "Edit ban and timeout suggestions",
+    ),
+    (
+        Chat,
+        Durations,
+        "Timeout durations",
+        "Edit timeout length suggestions",
     ),
     (Accounts, Api, "API settings", "Edit provider configuration"),
     (
@@ -479,8 +492,8 @@ pub(super) struct Panel {
     pub open: bool,
     find: HWND,
     editor: HWND,
-    editing: bool,
-    error: Option<&'static str>,
+    editing: Option<Item>,
+    error: Option<String>,
     page: Page,
     query: String,
     scroll: i32,
@@ -494,7 +507,7 @@ impl Panel {
             open: false,
             find,
             editor,
-            editing: false,
+            editing: None,
             error: None,
             page: Appearance,
             query: String::new(),
@@ -564,7 +577,7 @@ impl App {
     pub(super) unsafe fn close_panel(&mut self) {
         self.panel.dropdown = None;
         self.panel.open = false;
-        self.panel.editing = false;
+        self.panel.editing = None;
         ShowWindow(self.panel.editor, SW_HIDE);
         self.pointer = None;
         ShowWindow(self.panel.find, SW_HIDE);
@@ -619,7 +632,7 @@ impl App {
                 "Sign out"
             }),
             Moderation => Button("Authorize"),
-            Reasons => Button("Edit"),
+            Reasons | Durations => Button("Edit"),
             Api => Button("Open"),
             Reconnect => Button("Reconnect"),
             Updates => Button("Check now"),
@@ -637,11 +650,16 @@ impl App {
     unsafe fn change(&mut self, key: Item, index: usize) {
         let p = &mut self.prefs;
         match key {
-            Reasons => {
-                self.panel.editing = true;
+            Reasons | Durations => {
+                self.panel.editing = Some(key);
                 self.panel.error = None;
                 ShowWindow(self.panel.find, SW_HIDE);
-                set(self.panel.editor, &p.reasons.join("\r\n"));
+                let values = if key == Durations {
+                    &p.durations
+                } else {
+                    &p.reasons
+                };
+                set(self.panel.editor, &values.join("\r\n"));
                 ShowWindow(self.panel.editor, SW_SHOW);
                 SetFocus(self.panel.editor);
                 self.update();
@@ -722,17 +740,36 @@ impl App {
         }
         self.update();
     }
-    unsafe fn finish_reasons(&mut self, save: bool) {
+    unsafe fn finish_presets(&mut self, save: bool) {
         if save {
-            let Some(reasons) = reason_lines(&read(self.panel.editor)) else {
-                self.panel.error = Some("Each reason must be 500 characters or fewer.");
-                self.update();
-                return;
-            };
+            let text = read(self.panel.editor);
             let mut prefs = self.prefs.clone();
-            prefs.reasons = reasons;
+            if self.panel.editing == Some(Durations) {
+                match commands::duration_lines(&text) {
+                    Ok(values) if values.join("\r\n").len() <= 900 => prefs.durations = values,
+                    Ok(_) => {
+                        self.panel.error =
+                            Some("Too many durations. Remove a few and save again.".into());
+                        self.update();
+                        return;
+                    }
+                    Err(line) => {
+                        self.panel.error =
+                            Some(format!("Line {line} needs a duration from 1s to 14d."));
+                        self.update();
+                        return;
+                    }
+                }
+            } else {
+                let Some(reasons) = reason_lines(&text) else {
+                    self.panel.error = Some("Each reason must be 500 characters or fewer.".into());
+                    self.update();
+                    return;
+                };
+                prefs.reasons = reasons;
+            }
             if !self.testing && prefs.save(&auth::dir().join("preferences.json")).is_err() {
-                self.panel.error = Some("Could not save reasons. Please try again.");
+                self.panel.error = Some("Could not save changes. Please try again.".into());
                 self.update();
                 return;
             }
@@ -740,14 +777,14 @@ impl App {
             self.suggestions = Default::default();
             self.panel.failed = false;
         }
-        self.panel.editing = false;
+        self.panel.editing = None;
         ShowWindow(self.panel.editor, SW_HIDE);
         ShowWindow(self.panel.find, SW_SHOW);
         SetFocus(self.panel.find);
         self.update();
     }
     pub(super) unsafe fn panel_scroll(&mut self, delta: i32) {
-        if self.panel.editing {
+        if self.panel.editing.is_some() {
             SendMessageW(self.panel.editor, 0xb6, 0, (delta.signum() * 3) as isize);
             return;
         }
@@ -764,10 +801,10 @@ impl App {
         self.update()
     }
     pub(super) unsafe fn panel_key(&mut self, k: u32, ctrl: bool) -> bool {
-        if self.panel.editing {
+        if self.panel.editing.is_some() {
             match (ctrl, k) {
-                (_, 27) => self.finish_reasons(false),
-                (true, 83 | 13) => self.finish_reasons(true),
+                (_, 27) => self.finish_presets(false),
+                (true, 83 | 13) => self.finish_presets(true),
                 (_, 9) => return true,
                 _ => return ctrl && completion::shortcut(self.panel.editor, k),
             }
@@ -866,14 +903,19 @@ impl App {
         true
     }
     pub(super) unsafe fn panel_click(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        if self.panel.editing {
+        if self.panel.editing.is_some() {
             if (h - 50..h - 16).contains(&y) {
                 if (w - 108..w - 22).contains(&x) {
-                    self.finish_reasons(true);
+                    self.finish_presets(true);
                 } else if (w - 204..w - 118).contains(&x) {
-                    self.finish_reasons(false);
+                    self.finish_presets(false);
                 } else if (20..175).contains(&x) {
-                    set(self.panel.editor, &default_reasons().join("\r\n"));
+                    let values = if self.panel.editing == Some(Durations) {
+                        commands::default_durations()
+                    } else {
+                        default_reasons()
+                    };
+                    set(self.panel.editor, &values.join("\r\n"));
                     self.panel.error = None;
                     self.update();
                 }
@@ -966,15 +1008,23 @@ impl Room {
 }
 impl App {
     pub(super) unsafe fn paint_panel(&mut self, dc: HDC, w: i32, h: i32) {
-        if self.panel.editing {
+        if self.panel.editing.is_some() {
             rect(dc, 0, chrome::HEIGHT, w, h - chrome::HEIGHT, 0x101013);
             SelectObject(dc, self.title_font);
-            label(dc, 22, 48, w - 44, 32, "Moderation reasons", WHITE, false);
+            let (title, help) = if self.panel.editing == Some(Durations) {
+                (
+                    "Timeout durations",
+                    "One per line, e.g. 30s, 5m, 2h or 1d. Max 14 days.",
+                )
+            } else {
+                (
+                    "Moderation reasons",
+                    "One per line. Clear the list to disable suggestions.",
+                )
+            };
+            label(dc, 22, 48, w - 44, 32, title, WHITE, false);
             SelectObject(dc, self.body_font);
-            let hint = self
-                .panel
-                .error
-                .unwrap_or("One per line. Clear the list to disable suggestions.");
+            let hint = self.panel.error.as_deref().unwrap_or(help);
             label(
                 dc,
                 22,
@@ -1392,11 +1442,11 @@ pub(super) unsafe fn check(a: &mut App) {
     );
     a.paint(dc, 480, 320);
     a.change(Reasons, 0);
-    assert!(a.panel.editing);
+    assert_eq!(a.panel.editing, Some(Reasons));
     a.paint(dc, 480, 320);
     set(a.panel.editor, "Spam\r\nRepeated links\r\nspam");
     a.panel_click(420, 285, 480, 320);
-    assert!(!a.panel.editing);
+    assert!(a.panel.editing.is_none());
     assert_eq!(a.prefs.reasons, ["Spam", "Repeated links"]);
     a.change(Reasons, 0);
     a.panel_click(70, 285, 480, 320);
@@ -1407,6 +1457,29 @@ pub(super) unsafe fn check(a: &mut App) {
     set(a.panel.editor, "");
     a.panel_key(83, true);
     assert!(a.prefs.reasons.is_empty());
+    a.change(Durations, 0);
+    assert_eq!(read(a.panel.editor), "10s\r\n1m\r\n5m\r\n10m");
+    set(a.panel.editor, "30s\r\n15d");
+    a.panel_key(83, true);
+    assert_eq!(a.panel.editing, Some(Durations));
+    assert!(a.panel.error.as_ref().unwrap().contains("Line 2"));
+    assert_eq!(a.prefs.durations, commands::default_durations());
+    set(a.panel.editor, "2h\r\n30s\r\n120m\r\n1d");
+    a.panel_click(420, 285, 480, 320);
+    assert_eq!(a.prefs.durations, ["2h", "30s", "1d"]);
+    assert!(a.prefs.reasons.is_empty());
+    a.change(Durations, 0);
+    a.panel_click(70, 285, 480, 320);
+    assert_eq!(
+        read(a.panel.editor),
+        commands::default_durations().join("\r\n")
+    );
+    a.panel_key(27, false);
+    assert_eq!(a.prefs.durations, ["2h", "30s", "1d"]);
+    a.change(Durations, 0);
+    set(a.panel.editor, "");
+    a.panel_key(83, true);
+    assert!(a.prefs.durations.is_empty());
     set(a.panel.find, "twitch");
     assert_eq!(
         a.panel
@@ -1508,6 +1581,7 @@ mod tests {
             std::env::temp_dir().join(format!("rusterino-prefs-{}.json", std::process::id()));
         let p = Prefs {
             reasons: vec!["Repeated links".into(), "Spoilers".into()],
+            durations: vec!["2h".into(), "30s".into(), "1d".into()],
             family: 2,
             emote_px: 48,
             badge_px: 40,
@@ -1517,12 +1591,20 @@ mod tests {
         };
         p.save(&file).unwrap();
         assert_eq!(Prefs::from_path(&file), p);
+        let loaded = Prefs::from_path(&file);
+        assert_eq!(commands::List::Duration.matches("2", &loaded), [0]);
+        assert_eq!(
+            commands::List::Duration.row(0, &loaded).unwrap().1,
+            "2 hours"
+        );
+        assert_eq!(commands::List::Duration.row(2, &loaded).unwrap().1, "1 day");
         assert_eq!(p.badge_size(10), 40);
         assert_eq!(p.badge_size(36), 40);
         assert_eq!(p.emote_height(10), 48);
         assert_eq!(p.emote_height(36), 48);
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
+        assert_eq!(old.durations, commands::default_durations());
         assert_eq!(old.reasons, default_reasons());
         assert_eq!(old.badge_size(10), 22);
         assert_eq!(old.badge_size(16), 22);

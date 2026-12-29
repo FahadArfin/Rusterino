@@ -264,6 +264,24 @@ pub(super) unsafe fn check(a: &mut App) {
     assert_eq!(read(input), "/ban Nova Repeated links ");
     assert!(!a.suggestions.visible());
     a.prefs.reasons = old;
+    let original = std::mem::replace(
+        &mut a.prefs.durations,
+        vec!["30s".into(), "2h".into(), "1d".into()],
+    );
+    set(input, "/timeout Nova ");
+    SendMessageW(input, 0xb1, 14, 14);
+    assert!(a.refresh_suggestions());
+    assert!(a.suggestion_key(40));
+    assert!(a.suggestion_key(9));
+    assert_eq!(read(input), "/timeout Nova 2h ");
+    assert!(a.suggestion_key(9));
+    assert_eq!(read(input), "/timeout Nova 2h Spam ");
+    a.prefs.durations.clear();
+    set(input, "/timeout Nova ");
+    SendMessageW(input, 0xb1, 14, 14);
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
+    a.prefs.durations = original;
     a.rooms[0].lines = old_lines;
     a.rooms[0].held = old_held;
     set(input, "/ba @Luna spam");

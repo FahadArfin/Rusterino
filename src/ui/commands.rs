@@ -8,12 +8,9 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("/unban", "Lift a ban or timeout"),
 ];
 
-const DURATIONS: &[(&str, &str)] = &[
-    ("10s", "10 seconds"),
-    ("1m", "1 minute"),
-    ("5m", "5 minutes"),
-    ("10m", "10 minutes"),
-];
+pub(super) fn default_durations() -> Vec<String> {
+    ["10s", "1m", "5m", "10m"].map(String::from).into()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum List {
@@ -22,31 +19,47 @@ pub(super) enum List {
     Reason,
 }
 impl List {
-    fn rows(self) -> &'static [(&'static str, &'static str)] {
+    pub(super) fn row(
+        self,
+        index: usize,
+        prefs: &settings::Prefs,
+    ) -> Option<(&str, std::borrow::Cow<'static, str>)> {
         match self {
-            Self::Commands => COMMANDS,
-            Self::Duration => DURATIONS,
-            Self::Reason => &[],
+            Self::Reason => prefs.reasons.get(index).map(|s| (s.as_str(), "".into())),
+            Self::Duration => {
+                let word = prefs.durations.get(index)?;
+                let (n, unit) = duration_parts(word)?;
+                Some((
+                    word,
+                    format!("{n} {}{}", unit.name, if n == 1 { "" } else { "s" }).into(),
+                ))
+            }
+            Self::Commands => COMMANDS.get(index).map(|&(name, hint)| (name, hint.into())),
         }
     }
-    pub(super) fn row(self, index: usize, reasons: &[String]) -> Option<(&str, &str)> {
-        match self {
-            Self::Reason => reasons.get(index).map(|s| (s.as_str(), "")),
-            _ => self.rows().get(index).copied(),
-        }
-    }
-    pub(super) fn matches(self, prefix: &str, reasons: &[String]) -> Vec<usize> {
-        if self == Self::Reason {
-            return reasons
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| r.to_lowercase().contains(prefix).then_some(i))
-                .collect();
-        }
-        self.rows()
+    pub(super) fn matches(self, prefix: &str, prefs: &settings::Prefs) -> Vec<usize> {
+        let values = match self {
+            Self::Reason => &prefs.reasons,
+            Self::Duration => &prefs.durations,
+            Self::Commands => {
+                return COMMANDS
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (name, _))| name.starts_with(prefix).then_some(i))
+                    .collect();
+            }
+        };
+        values
             .iter()
             .enumerate()
-            .filter_map(|(i, (name, _))| name.starts_with(prefix).then_some(i))
+            .filter_map(|(i, value)| {
+                let matched = if self == Self::Reason {
+                    value.to_lowercase().contains(prefix)
+                } else {
+                    value.starts_with(prefix)
+                };
+                matched.then_some(i)
+            })
             .collect()
     }
 }
@@ -70,15 +83,71 @@ pub(super) fn valid_user(word: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn duration(word: &str) -> Option<u32> {
-    let (number, scale) = match word.as_bytes().last()? {
-        b'm' | b'M' => (&word[..word.len() - 1], 60),
-        b's' | b'S' => (&word[..word.len() - 1], 1),
-        _ => (word, 1),
-    };
-    let seconds = number.parse::<u32>().ok()?.checked_mul(scale)?;
-    (1..=1_209_600).contains(&seconds).then_some(seconds)
+struct Unit {
+    suffix: char,
+    name: &'static str,
+    scale: u32,
 }
+const UNITS: [Unit; 4] = [
+    Unit {
+        suffix: 's',
+        name: "second",
+        scale: 1,
+    },
+    Unit {
+        suffix: 'm',
+        name: "minute",
+        scale: 60,
+    },
+    Unit {
+        suffix: 'h',
+        name: "hour",
+        scale: 3600,
+    },
+    Unit {
+        suffix: 'd',
+        name: "day",
+        scale: 86400,
+    },
+];
+
+fn duration_parts(word: &str) -> Option<(u32, &'static Unit)> {
+    let last = word.chars().next_back()?.to_ascii_lowercase();
+    let (number, unit) = if last.is_ascii_digit() {
+        (word, &UNITS[0])
+    } else {
+        let unit = UNITS.iter().find(|unit| unit.suffix == last)?;
+        (&word[..word.len() - 1], unit)
+    };
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = number.parse::<u32>().ok()?;
+    (1..=1_209_600)
+        .contains(&n.checked_mul(unit.scale)?)
+        .then_some((n, unit))
+}
+fn duration(word: &str) -> Option<u32> {
+    let (n, unit) = duration_parts(word)?;
+    Some(n * unit.scale)
+}
+
+pub(super) fn duration_lines(text: &str) -> std::result::Result<Vec<String>, usize> {
+    let mut values = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (index, line) in text.lines().enumerate() {
+        let word = line.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let (n, unit) = duration_parts(word).ok_or(index + 1)?;
+        if seen.insert(n * unit.scale) {
+            values.push(format!("{n}{}", unit.suffix));
+        }
+    }
+    Ok(values)
+}
+
 // Match complete command arguments before treating the remainder as a reason.
 pub(super) fn reason_prefix(text: &str) -> Option<&str> {
     let (cmd, rest) = text.trim_start().split_once(char::is_whitespace)?;
@@ -113,7 +182,7 @@ fn parse(text: &str) -> Result<Option<Request<'_>>> {
         "/ban" => Action::Ban,
         "/timeout" => {
             let seconds = duration(words.next().unwrap_or("600"))
-                .ok_or("Usage • /timeout @user 10s or 5m [reason]")?;
+                .ok_or("Use a duration from 1s to 14d, e.g. 30s, 5m, 2h or 1d")?;
             Action::Timeout(seconds)
         }
         "/unban" => Action::Unban,
@@ -122,7 +191,7 @@ fn parse(text: &str) -> Result<Option<Request<'_>>> {
     let target = user.strip_prefix('@').unwrap_or(user);
     if !valid_user(user) {
         return Err(match action {
-            Action::Timeout(_) => "Usage • /timeout @user [seconds] [reason]",
+            Action::Timeout(_) => "Usage • /timeout @user [duration] [reason]",
             Action::Ban => "Usage • /ban @user [reason]",
             Action::Unban => "Usage • /unban @user",
         });
@@ -275,8 +344,11 @@ impl App {
 
 #[test]
 fn command_validation() {
-    assert_eq!(List::Commands.matches("/", &[]), [0, 1, 2, 3]);
-    assert_eq!(List::Commands.matches("/ti", &[]), [1]);
+    assert_eq!(
+        List::Commands.matches("/", &Default::default()),
+        [0, 1, 2, 3]
+    );
+    assert_eq!(List::Commands.matches("/ti", &Default::default()), [1]);
     assert_eq!(parse("/me waves"), Ok(None));
     for invalid in [
         "/",
@@ -313,7 +385,7 @@ fn command_validation() {
 
 #[test]
 fn timeout_presets_and_limits() {
-    for ((label, _), seconds) in DURATIONS.iter().zip([10, 60, 300, 600]) {
+    for (label, seconds) in default_durations().iter().zip([10, 60, 300, 600]) {
         let text = format!("/timeout @user {label} repeated spam");
         let req = parse(&text).unwrap().unwrap();
         assert_eq!(req.body("42")["data"]["duration"], seconds);
@@ -352,5 +424,27 @@ fn reasons_only_after_valid_arguments() {
     ] {
         assert_eq!(reason_prefix(draft), None);
     }
-    assert!(List::Reason.matches("", &[]).is_empty());
+    assert!(
+        List::Reason
+            .matches("nonexistent", &Default::default())
+            .is_empty()
+    );
+}
+
+#[test]
+fn custom_timeouts() {
+    assert_eq!(
+        duration_lines(" 45 \n2H\n120m\n\n1D\n045s").unwrap(),
+        ["45s", "2h", "1d"]
+    );
+    assert_eq!(duration_lines("30s\n\n0m"), Err(3));
+    assert_eq!(duration_lines("1d\n15d"), Err(2));
+    assert_eq!(duration_lines("1.5h"), Err(1));
+    assert_eq!(duration("14d"), Some(1209600));
+    assert_eq!(duration("337h"), None);
+    assert_eq!(duration("999999999d"), None);
+    assert_eq!(
+        parse("/timeout Nova 2h Spam").unwrap().unwrap().body("42")["data"]["duration"],
+        7200
+    );
 }
