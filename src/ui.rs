@@ -719,6 +719,7 @@ struct App {
     last_check: Option<settings::LastCheck>,
     checking: bool,
     inline_waiting: bool,
+    inline_animating: bool,
     checked_this_session: bool,
     release: Option<crate::update::Release>,
     downloading: bool,
@@ -1095,7 +1096,17 @@ impl App {
         // Tab always takes the exact visible suggestion throughout the hold.
         let held = PREVIEW.with_borrow(|p| p.hold_until.is_some_and(|end| Instant::now() < end));
         clear_preview(self.input);
-        if held && self.rooms.get(self.active).is_some() {
+        if held && let Some(room) = self.rooms.get(self.active) {
+            if let Some(entry) = room
+                .catalog
+                .items
+                .iter()
+                .filter(|e| e.name == text)
+                .max_by_key(|e| (room.icons.get(&text) == Some(&e.url), e.channel))
+            {
+                self.library.picked(&[entry]);
+                self.picker.dirty = true;
+            }
             self.history.reset();
             SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
         }
@@ -1219,11 +1230,18 @@ impl App {
         let settings_dirty = dirty;
         for (i, r) in self.rooms.iter_mut().enumerate() {
             let combined = r.combined;
+            let revision = r.catalog.revision;
             dirty |= r.poll(
                 !self.panel.open && self.active == i,
                 self.testing,
                 &self.logins,
             );
+            if self.active == i
+                && revision != r.catalog.revision
+                && GetWindowTextLengthW(self.input) > 0
+            {
+                InvalidateRect(self.input, null(), 1);
+            }
             if self.active == i && combined != r.combined {
                 r.placeholder();
                 self.selection = Selection::default();
@@ -1247,6 +1265,11 @@ impl App {
                 self.update();
             }
             return;
+        }
+        // Refresh animated artwork without repainting the native text beneath
+        // it on every frame. The usual input paints handle edits and selection.
+        if self.inline_animating && !self.joining && IsIconic(self.hw) == 0 {
+            self.paint_inline();
         }
         let hover = !self.joining
             && !self.testing
@@ -2601,6 +2624,7 @@ pub unsafe fn run() {
         thread: None,
         checking: false,
         inline_waiting: false,
+        inline_animating: false,
         checked_this_session: false,
         last_check: if testing {
             None

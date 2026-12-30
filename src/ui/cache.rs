@@ -90,8 +90,15 @@ impl Cache {
             12,
             image::Rgba([255, 128, 0, 255]),
         ));
-        let bitmap =
-            Bitmap::decode(image::Frames::new(Box::new(std::iter::once(Ok(frame))))).unwrap();
+        let next = image::Frame::new(image::RgbaImage::from_pixel(
+            12,
+            12,
+            image::Rgba([0, 128, 255, 255]),
+        ));
+        let bitmap = Bitmap::decode(image::Frames::new(Box::new(
+            [Ok(frame), Ok(next)].into_iter(),
+        )))
+        .unwrap();
         self.map.insert(url.into(), Some(bitmap));
         self.last_seen.insert(url.into(), self.frame);
     }

@@ -59,14 +59,19 @@ fn inline_parts<'a>(
     room: &'a Room,
     library: &crate::library::Library,
     word: &str,
+    terminated: bool,
     mut visit: impl FnMut(usize, &str, Option<&'a Entry>),
 ) {
-    if let Some(e) = room
+    // Personal history limits suggestions, not completed codes. Prefer the
+    // same art as chat when providers share a name.
+    let matched = room
         .catalog
         .items
         .iter()
-        .find(|e| e.name == word && library.known(e))
-    {
+        .filter(|e| e.name == word)
+        .filter(|e| terminated || library.known(e))
+        .max_by_key(|e| (room.icons.get(word) == Some(&e.url), e.channel));
+    if let Some(e) = matched {
         visit(0, word, Some(e));
     } else {
         let mut offset = 0;
@@ -132,15 +137,21 @@ impl App {
             .next()
             .unwrap_or_default();
         let mut target = None;
-        inline_parts(room, &self.library, word, |offset, part, _| {
-            let from = start + offset;
-            let to = from + part.len();
-            if right && (from..to).contains(&pos) {
-                target = Some(to + usize::from(text[to..].starts_with(' ')));
-            } else if !right && from < edge && edge <= to {
-                target = Some(from);
-            }
-        });
+        inline_parts(
+            room,
+            &self.library,
+            word,
+            start + word.len() < text.len(),
+            |offset, part, _| {
+                let from = start + offset;
+                let to = from + part.len();
+                if right && (from..to).contains(&pos) {
+                    target = Some(to + usize::from(text[to..].starts_with(' ')));
+                } else if !right && from < edge && edge <= to {
+                    target = Some(from);
+                }
+            },
+        );
         // Once we have set a directional selection, advance its moving edge
         // across ordinary text without splitting a Unicode character.
         if target.is_none() && tracked.is_some() {
@@ -203,11 +214,17 @@ impl App {
         // Include the suffix so a caret inside a longer code stays editable.
         let word = text[start..].split_whitespace().next().unwrap_or_default();
         let mut remove = None;
-        inline_parts(room, &self.library, word, |offset, part, _| {
-            if start + offset + part.len() == end {
-                remove = Some(start + offset..caret.start);
-            }
-        });
+        inline_parts(
+            room,
+            &self.library,
+            word,
+            start + word.len() < text.len(),
+            |offset, part, _| {
+                if start + offset + part.len() == end {
+                    remove = Some(start + offset..caret.start);
+                }
+            },
+        );
         let Some(range) = remove else { return false };
         completion::delete_range(self.input, &text, range);
         self.completion = Default::default();
@@ -258,6 +275,7 @@ impl App {
 
     pub(super) unsafe fn draw_inline(&mut self, dc: HDC) -> usize {
         self.inline_waiting = false;
+        self.inline_animating = false;
         let text = read(self.input);
         let Some(sel) = completion::selection(self.input, &text) else {
             return 0;
@@ -304,6 +322,7 @@ impl App {
                     self.inline_waiting = true;
                     return;
                 };
+                self.inline_animating |= b.animated();
                 let scale = b.w.max(b.h).max(1);
                 let (w, h) = ((b.w * side / scale).max(1), (b.h * side / scale).max(1));
                 rect(dc, x, 0, width, bounds.bottom, FIELD);
@@ -319,9 +338,14 @@ impl App {
             count += 1;
         };
         for word in text.split_whitespace() {
-            inline_parts(room, &self.library, word, |_, part, entry| {
-                draw(part, entry)
-            });
+            let start = word.as_ptr() as usize - text.as_ptr() as usize;
+            inline_parts(
+                room,
+                &self.library,
+                word,
+                start + word.len() < text.len(),
+                |_, part, entry| draw(part, entry),
+            );
         }
         RestoreDC(dc, saved);
         self.cache.dispatch();

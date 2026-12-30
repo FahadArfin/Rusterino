@@ -271,6 +271,46 @@ pub(super) unsafe fn check(a: &mut App) {
     set(input, "pepeJam!");
     SendMessageW(input, 0xb1, 0, 0);
     assert!(!a.arrow_inline(true, false));
+    // A first-time manual code is still ordinary text until Space. Rendering
+    // it must not opt it into the personalized dropdown.
+    a.rooms[0]
+        .catalog
+        .extend(vec![entry("monkaE", Provider::Seven, true)]);
+    a.cache.fixture_image("fixture:monkaE");
+    let dc = GetDC(input);
+    set(input, "monkaE");
+    SendMessageW(input, 0xb1, 6, 6);
+    assert_eq!(a.draw_inline(dc), 0);
+    SendMessageW(input, WM_CHAR, 32, 1);
+    assert_eq!(read(input), "monkaE ");
+    assert_eq!(a.draw_inline(dc), 1);
+    assert!(a.inline_animating);
+    assert!(a.backspace_inline());
+    assert_eq!(read(input), "");
+    assert_eq!(a.draw_inline(dc), 0);
+    assert!(!a.inline_animating);
+    set(input, "mon");
+    SendMessageW(input, 0xb1, 3, 3);
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
+    set(input, "");
+    let now = Instant::now();
+    let old = std::mem::take(&mut a.rooms[0].lines);
+    for id in 0..6 {
+        a.rooms[0].lines.push_back(Line {
+            live: Some((now, id.to_string())),
+            text: "monkaE".into(),
+            ..Default::default()
+        });
+    }
+    a.refresh_preview(now);
+    PREVIEW.with_borrow_mut(|p| p.advance(now + std::time::Duration::from_millis(200)));
+    draw_preview(input, dc);
+    assert!(a.accept_preview());
+    assert_eq!(read(input), "monkaE");
+    assert_eq!(a.draw_inline(dc), 1);
+    a.rooms[0].lines = old;
+    ReleaseDC(input, dc);
     let draft = "yo why 😄 pepeJam";
     set(input, draft);
     SendMessageW(input, WM_LBUTTONDBLCLK, 1, (10 << 16) | 40);
