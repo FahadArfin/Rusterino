@@ -85,13 +85,14 @@ impl Cache {
     }
 
     pub(super) fn fixture_image(&mut self, url: &str) {
+        let width = if url == "fixture:LOL" { 36 } else { 12 };
         let frame = image::Frame::new(image::RgbaImage::from_pixel(
-            12,
+            width,
             12,
             image::Rgba([255, 128, 0, 255]),
         ));
         let next = image::Frame::new(image::RgbaImage::from_pixel(
-            12,
+            width,
             12,
             image::Rgba([0, 128, 255, 255]),
         ));

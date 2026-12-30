@@ -407,7 +407,7 @@ unsafe fn preview(dc: HDC, w: i32, h: i32, top: i32, number: u64, notes: &str) {
     };
     let flags = DT_WORDBREAK | DT_NOPREFIX;
     let full = DrawTextW(dc, text.as_mut_ptr(), -1, &mut bounds, flags | DT_CALCRECT).max(20);
-    let height = full.min((h - y - COMPOSER_HEIGHT - 66).clamp(36, 320));
+    let height = full.min((h - y - composer_height() - 66).clamp(36, 320));
     let max = full - height;
     MAX_SCROLL.set(max);
     let offset = OFFSET.get().min(max);

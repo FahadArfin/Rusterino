@@ -308,7 +308,23 @@ pub(super) unsafe fn check(a: &mut App) {
     draw_preview(input, dc);
     assert!(a.accept_preview());
     assert_eq!(read(input), "monkaE");
+    a.refresh_suggestions();
+    assert!(!a.suggestions.visible());
     assert_eq!(a.draw_inline(dc), 1);
+    a.rooms[0]
+        .catalog
+        .extend(vec![entry("LOL", Provider::Seven, true)]);
+    a.cache.fixture_image("fixture:LOL");
+    a.learn_paste("LOL");
+    set(input, "LOL next");
+    SendMessageW(input, 0xb1, 4, 4);
+    assert_eq!(a.draw_inline(dc), 1);
+    let height = a.prefs.emote_height(a.size);
+    assert!(composer_height() >= height + 8);
+    assert_eq!(read(input), "LOL next");
+    assert!(a.backspace_inline());
+    assert_eq!(read(input), "next");
+    a.draw_inline(dc);
     a.rooms[0].lines = old;
     ReleaseDC(input, dc);
     let draft = "yo why 😄 pepeJam";

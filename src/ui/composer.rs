@@ -10,6 +10,69 @@ thread_local! {
     static PASTE: std::cell::RefCell<String> = const {std::cell::RefCell::new(String::new())};
 }
 
+// Store only the horizontal spans needed to translate clicks back to EDIT.
+// All text, selections, undo and clipboard operations remain native.
+#[derive(Default)]
+struct Layout {
+    height: i32,
+    scroll: i32,
+    spans: Vec<(i32, i32, i32, i32)>,
+}
+thread_local! { static LAYOUT: std::cell::RefCell<Layout> = std::cell::RefCell::new(Layout::default()); }
+
+pub(super) fn height() -> i32 {
+    LAYOUT.with_borrow(|l| (l.height + 8).max(COMPOSER_HEIGHT))
+}
+pub(super) unsafe fn place(input: HWND, w: i32, h: i32) {
+    let tall = LAYOUT.with_borrow(|l| l.height > 0);
+    let bar = height();
+    MoveWindow(
+        input,
+        6,
+        h - bar + if tall { 4 } else { 7 },
+        (w - EMOTE_BUTTON_WIDTH - 6).max(50),
+        if tall { bar - 8 } else { 26 },
+        1,
+    );
+}
+pub(super) unsafe fn fit(input: HWND, size: i32) {
+    let changed = LAYOUT.with_borrow_mut(|l| {
+        if size == 0 {
+            l.spans.clear();
+            l.scroll = 0;
+        }
+        std::mem::replace(&mut l.height, size) != size
+    });
+    if changed {
+        let parent = GetParent(input);
+        let mut r = RECT::default();
+        GetClientRect(parent, &mut r);
+        place(input, r.right, r.bottom);
+        InvalidateRect(parent, null(), 0);
+        InvalidateRect(input, null(), 1);
+    }
+}
+pub(super) fn mouse_position(m: u32, w: usize, l: isize) -> isize {
+    if m != WM_LBUTTONDOWN && m != WM_LBUTTONUP && !(m == WM_MOUSEMOVE && w & 1 != 0) {
+        return l;
+    }
+    LAYOUT.with_borrow(|map| {
+        let x = l as i16 as i32 + map.scroll;
+        let mut shift = 0;
+        for &(a, b, left, right) in &map.spans {
+            if x < left {
+                break;
+            }
+            if x < right {
+                return (l & !0xffff)
+                    | ((a + (x - left) * (b - a) / (right - left)) as u16 as isize);
+            }
+            shift = right - b;
+        }
+        (l & !0xffff) | ((x - shift) as u16 as isize)
+    })
+}
+
 pub(super) unsafe fn before(input: HWND, m: u32, w: usize) -> Option<usize> {
     if matches!(
         m,
@@ -287,7 +350,15 @@ impl App {
         GetClientRect(self.input, &mut bounds);
         let saved = SaveDC(dc);
         SelectObject(dc, SendMessageW(self.input, WM_GETFONT, 0, 0) as HFONT);
-        let mut count = 0;
+        if !sel.is_empty() {
+            RestoreDC(dc, saved);
+            fit(self.input, 0);
+            return 0;
+        }
+        let height = self.prefs.emote_height(self.size);
+        let mut spans = Vec::new();
+        let mut shift = 0;
+        let mut images = Vec::new();
         let mut draw = |part: &str, entry: Option<&Entry>| {
             let start = part.as_ptr() as usize - text.as_ptr() as usize;
             let end = start + part.len();
@@ -311,31 +382,32 @@ impl App {
             } else {
                 next as i16 as i32 - x
             };
-            if width < 8 || x >= bounds.right || x + width <= 0 {
+            if width < 1 {
                 return;
             }
-            let side = width.min(bounds.bottom).min(24);
-            let cx = x + width / 2;
-            let cy = bounds.bottom / 2;
-            if let Some(e) = entry {
+            let left = x + shift;
+            if left >= bounds.right && start > sel.start {
+                return;
+            }
+            let (w, h, url) = if let Some(e) = entry {
                 let Some(b) = self.cache.get(&e.url) else {
                     self.inline_waiting = true;
                     return;
                 };
                 self.inline_animating |= b.animated();
-                let scale = b.w.max(b.h).max(1);
-                let (w, h) = ((b.w * side / scale).max(1), (b.h * side / scale).max(1));
-                rect(dc, x, 0, width, bounds.bottom, FIELD);
-                icon(dc, b, cx - w / 2, cy - h / 2, w, h);
+                let w = ((height * b.w + b.h / 2) / b.h.max(1)).clamp(1, (bounds.right - 8).max(1));
+                (w, height, Some(e.url.clone()))
             } else {
+                let side = width.min(24);
                 if self.emoji.get(part, side as u32).is_none() {
                     return;
                 }
-                rect(dc, x, 0, width, bounds.bottom, FIELD);
-                self.emoji
-                    .draw(dc, part, cx - side / 2, cy - side / 2, side);
-            }
-            count += 1;
+                (side, side, None)
+            };
+            let right = left + w;
+            spans.push((x, x + width, left, right));
+            images.push((start, end, w, h, url));
+            shift = right - x - width;
         };
         for word in text.split_whitespace() {
             let start = word.as_ptr() as usize - text.as_ptr() as usize;
@@ -347,8 +419,99 @@ impl App {
                 |_, part, entry| draw(part, entry),
             );
         }
-        RestoreDC(dc, saved);
         self.cache.dispatch();
+        let count = images.len();
+        let tall = images.iter().any(|i| i.4.is_some());
+        fit(self.input, if tall { height } else { 0 });
+        if count == 0 {
+            RestoreDC(dc, saved);
+            return 0;
+        }
+        GetClientRect(self.input, &mut bounds);
+        let mut extent = SIZE::default();
+        let measure = |s: &str, sz: &mut SIZE| {
+            let chars = wide(s);
+            GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, sz);
+        };
+        let units = text[..sel.start].encode_utf16().count();
+        let caret = SendMessageW(self.input, 0xd6, units, 0);
+        let native = if caret == -1 && sel.start == text.len() {
+            let (a, _, _, _) = spans[count - 1];
+            measure(&text[images[count - 1].0..sel.start], &mut extent);
+            a + extent.cx
+        } else {
+            caret as i16 as i32
+        };
+        let caret = native
+            + spans
+                .iter()
+                .rev()
+                .find(|(_, b, _, _)| native >= *b)
+                .map_or(0, |(_, b, _, right)| right - b);
+        let scroll = (caret - bounds.right + 5).max(0);
+        let canvas = CreateCompatibleDC(dc);
+        let bmp = CreateCompatibleBitmap(dc, bounds.right, bounds.bottom);
+        if canvas.is_null() || bmp.is_null() {
+            if !canvas.is_null() {
+                DeleteDC(canvas);
+            }
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            RestoreDC(dc, saved);
+            return 0;
+        }
+        let old = SelectObject(canvas, bmp);
+        SelectObject(canvas, SendMessageW(self.input, WM_GETFONT, 0, 0) as HFONT);
+        SetTextColor(canvas, rgb(WHITE));
+        SetBkMode(canvas, TRANSPARENT as i32);
+        rect(canvas, 0, 0, bounds.right, bounds.bottom, FIELD);
+        measure("M", &mut extent);
+        let y = (bounds.bottom - extent.cy) / 2;
+        let draw_text = |s: &str, x: i32| {
+            if !s.is_empty() {
+                let chars = wide(s);
+                TextOutW(
+                    canvas,
+                    x - scroll,
+                    y,
+                    chars.as_ptr(),
+                    chars.len() as i32 - 1,
+                );
+            }
+        };
+        let mut prev = 0;
+        let mut cursor = SendMessageW(self.input, 0xd6, 0, 0) as i16 as i32;
+        for ((start, end, w, h, url), &(_, _, left, right)) in images.iter().zip(&spans) {
+            draw_text(&text[prev..*start], cursor);
+            let x = left - scroll;
+            if x + *w > 0 && x < bounds.right {
+                let top = (bounds.bottom - h) / 2;
+                if let Some(url) = url {
+                    if let Some(Some(b)) = self.cache.map.get_mut(url) {
+                        let pixels = b.chat_pixels(*w, *h);
+                        blend_pixels(canvas, pixels, (*w, *h), x, top, *w, *h);
+                    }
+                } else {
+                    self.emoji.draw(canvas, &text[*start..*end], x, top, *h);
+                }
+            }
+            prev = *end;
+            cursor = right;
+        }
+        draw_text(&text[prev..], cursor);
+        BitBlt(dc, 0, 0, bounds.right, bounds.bottom, canvas, 0, 0, SRCCOPY);
+        SelectObject(canvas, old);
+        DeleteObject(bmp);
+        DeleteDC(canvas);
+        RestoreDC(dc, saved);
+        if GetFocus() == self.input {
+            SetCaretPos(caret - scroll, y);
+        }
+        LAYOUT.with_borrow_mut(|l| {
+            l.spans = spans;
+            l.scroll = scroll;
+        });
         count
     }
 }

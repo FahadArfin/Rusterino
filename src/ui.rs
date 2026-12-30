@@ -42,6 +42,7 @@ use windows_sys::Win32::{
 const BG: u32 = 0x0b0b0d;
 const PANEL: u32 = 0x1b1b1f;
 const COMPOSER_HEIGHT: i32 = 56;
+use composer::height as composer_height;
 const EMOTE_BUTTON_WIDTH: i32 = 40;
 const FIELD: u32 = 0x151517;
 const MUTED: u32 = 0xa7aabb;
@@ -454,6 +455,11 @@ unsafe extern "system" fn composer_proc(
     } else {
         None
     };
+    let l = if _id == 1 {
+        composer::mouse_position(m, w, l)
+    } else {
+        l
+    };
     let result = DefSubclassProc(input, m, w, l);
     if _id == 1 {
         composer::after(input, m, paste);
@@ -772,14 +778,7 @@ impl App {
     }
     unsafe fn resize(&self, w: i32, h: i32) {
         MoveWindow(self.channel, 138, 51, (w - 277).max(30), 24, 1);
-        MoveWindow(
-            self.input,
-            6,
-            h - COMPOSER_HEIGHT + 7,
-            (w - EMOTE_BUTTON_WIDTH - 6).max(50),
-            26,
-            1,
-        );
+        composer::place(self.input, w, h);
         self.place_search(w, h);
         self.panel.resize(w, h);
     }
@@ -792,6 +791,7 @@ impl App {
         DeleteObject(self.bold);
         self.normal = face(self.size, false, self.prefs.font());
         self.bold = face(self.size, true, self.prefs.font());
+        InvalidateRect(self.input, null(), 1);
         self.update()
     }
     unsafe fn select(&mut self, i: usize) {
@@ -1109,6 +1109,10 @@ impl App {
             }
             self.history.reset();
             SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
+            // The accepted trend is complete, not a new prefix to search.
+            self.refresh_suggestions();
+            self.suggestions.dismiss();
+            self.update();
         }
         true
     }
@@ -1406,7 +1410,7 @@ impl App {
                 )
             }
             let saved = SaveDC(dc);
-            let edge = h - COMPOSER_HEIGHT;
+            let edge = h - composer_height();
             let banner = if !in_thread && r.scroll.paused() {
                 scroll::BANNER
             } else {
@@ -1887,7 +1891,7 @@ impl App {
             round(
                 dc,
                 12,
-                h - COMPOSER_HEIGHT - 35,
+                h - composer_height() - 35,
                 w - 24,
                 30,
                 7,
@@ -1897,7 +1901,7 @@ impl App {
             label(
                 dc,
                 22,
-                h - COMPOSER_HEIGHT - 35,
+                h - composer_height() - 35,
                 w - 44,
                 30,
                 notice,
@@ -1905,8 +1909,8 @@ impl App {
                 false,
             );
         }
-        let top = h - COMPOSER_HEIGHT;
-        rect(dc, 0, top, w, COMPOSER_HEIGHT, FIELD);
+        let top = h - composer_height();
+        rect(dc, 0, top, w, composer_height(), FIELD);
         rect(dc, 0, top, w, 1, 0x353538);
         glyph::smile(
             dc,
@@ -2024,7 +2028,7 @@ impl App {
             return;
         }
 
-        if y >= h - COMPOSER_HEIGHT {
+        if y >= h - composer_height() {
             if x >= w - EMOTE_BUTTON_WIDTH {
                 if self.picker.open {
                     self.close_picker()
@@ -2048,11 +2052,11 @@ impl App {
                 .rooms
                 .get(self.active)
                 .is_some_and(|r| r.scroll.paused());
-        if paused && y >= h - COMPOSER_HEIGHT - scroll::BANNER {
+        if paused && y >= h - composer_height() - scroll::BANNER {
             self.resume_live();
             return;
         }
-        let notice_top = h - COMPOSER_HEIGHT - 36 - if paused { scroll::BANNER } else { 0 };
+        let notice_top = h - composer_height() - 36 - if paused { scroll::BANNER } else { 0 };
         if y >= notice_top && !self.notice.is_empty() {
             self.notice.clear();
             self.update();
@@ -2201,7 +2205,7 @@ impl App {
     unsafe fn context(&mut self, x: i32, y: i32) {
         let mut bounds = RECT::default();
         GetClientRect(self.hw, &mut bounds);
-        if !(self.chat_top()..bounds.bottom - COMPOSER_HEIGHT).contains(&y) {
+        if !(self.chat_top()..bounds.bottom - composer_height()).contains(&y) {
             return;
         }
         if self.thread.is_none()
@@ -2209,7 +2213,7 @@ impl App {
                 .rooms
                 .get(self.active)
                 .is_some_and(|r| r.scroll.paused())
-            && y >= bounds.bottom - COMPOSER_HEIGHT - scroll::BANNER
+            && y >= bounds.bottom - composer_height() - scroll::BANNER
         {
             return;
         }
@@ -2772,9 +2776,14 @@ pub unsafe fn run() {
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         a.take_paste();
         match msg.message {
-            WM_PAINT if msg.hwnd == input && GetWindowTextLengthW(input) > 0 => {
+            WM_PAINT if msg.hwnd == input => {
                 DispatchMessageW(&msg);
-                a.paint_inline();
+                if GetWindowTextLengthW(input) > 0 {
+                    a.paint_inline();
+                } else {
+                    a.inline_animating = false;
+                    composer::fit(input, 0);
+                }
                 continue;
             }
             cache::IMAGE_READY if msg.hwnd == hw => {
@@ -2998,7 +3007,8 @@ pub unsafe fn run() {
                 if y < chrome::HEIGHT {
                     continue;
                 }
-                if !a.picker.open && (a.chat_top()..client.bottom - COMPOSER_HEIGHT).contains(&y) {
+                if !a.picker.open && (a.chat_top()..client.bottom - composer_height()).contains(&y)
+                {
                     a.copy_chat()
                 } else {
                     a.click(x, y)

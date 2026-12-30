@@ -531,7 +531,7 @@ impl Suggestions {
             grid::EMOJI.get(id)
         }
     }
-    fn dismiss(&mut self) {
+    pub(super) fn dismiss(&mut self) {
         self.ids.clear();
         self.people.clear();
         self.dismissed = true;
@@ -549,12 +549,12 @@ impl Suggestions {
         let count = self
             .len()
             .min(5)
-            .min(((h - COMPOSER_HEIGHT - chrome::HEIGHT - 48) / ROW).max(0) as usize);
+            .min(((h - composer_height() - chrome::HEIGHT - 48) / ROW).max(0) as usize);
         let first = (self.selected + 1).saturating_sub(count);
         let height = count as i32 * ROW + 40;
         (
             (w - 16).min(470),
-            h - COMPOSER_HEIGHT - 6 - height,
+            h - composer_height() - 6 - height,
             height,
             first,
             count,

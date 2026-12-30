@@ -32,7 +32,7 @@ impl Panel {
     fn new(w: i32, h: i32) -> Self {
         let width = (w - 24).clamp(200, 462);
         let x = w - width - 12;
-        let bottom = h - COMPOSER_HEIGHT - 8;
+        let bottom = h - composer_height() - 8;
         let y = (bottom - 506).max(91);
         let cols = ((width - 28) / 58).max(1) as usize;
         Self {
