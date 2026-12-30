@@ -26,7 +26,7 @@
 - **Follow several streams.** Switch tabs or link the same streamer across services. Combine chats when signed in to all three platforms.
 - **Catch a message before it scrolls away.** Adaptive pauses group busy chat into short batches. [Scroll up to read](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/pause.png) and click the banner to catch up.
 - **Reply without losing your place.** Mentions of your account light up in blue. Click a message for Reply and Copy, or use **Ctrl+↑ / ↓** to choose a message.
-- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion and its Tab hint fade in and out as chat changes. Press **Tab** to accept a live suggestion and **Enter** to send.
+- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion stays available for two seconds after its last match, then fades out. Press **Tab** to accept a live suggestion and **Enter** to send.
 
 ## Memory tests
 

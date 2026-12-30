@@ -200,10 +200,12 @@ impl Glide {
 // There is one composer per UI thread. Keep ghost text outside the native
 // EDIT buffer so Copy, Enter, drafts and history see only user-entered text.
 const PREVIEW_TIMER: usize = 3;
+const TREND_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 struct Preview {
     offered: Option<String>,
+    hold_until: Option<Instant>,
     visible: Option<String>,
     painted: bool,
     opacity: f32,
@@ -211,6 +213,16 @@ struct Preview {
 }
 
 impl Preview {
+    fn follow(&mut self, winner: Option<&str>, now: Instant) -> bool {
+        // Renew only on a real match. Missing votes and brief rival trends
+        // must neither restart the animation nor prolong a stale suggestion.
+        if self.offered.as_deref() != winner && self.hold_until.is_some_and(|end| now < end) {
+            return false;
+        }
+        self.hold_until = winner.map(|_| now + TREND_HOLD);
+        self.change(winner, now)
+    }
+
     fn change(&mut self, text: Option<&str>, now: Instant) -> bool {
         if self.offered.as_deref() == text {
             return false;
@@ -229,7 +241,7 @@ impl Preview {
         let elapsed = now.saturating_duration_since(last).as_secs_f32();
         self.last = Some(now);
         if self.visible != self.offered {
-            self.opacity = (self.opacity - elapsed / 0.16).max(0.);
+            self.opacity = (self.opacity - elapsed / 0.32).max(0.);
             if self.opacity == 0. {
                 self.visible.clone_from(&self.offered);
             }
@@ -254,6 +266,32 @@ impl Preview {
 }
 
 #[test]
+fn brief_dips_and_competing_trends_do_not_flash_the_preview() {
+    let start = Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    let mut p = Preview::default();
+    assert!(p.follow(Some("catJAM"), start));
+    p.advance(at(150));
+    p.painted = true;
+    for (ms, winner) in [
+        (300, None),
+        (700, Some("Kappa")),
+        (1500, Some("catJAM")),
+        (3400, None),
+    ] {
+        assert!(!p.follow(winner, at(ms)));
+        assert_eq!(p.offered.as_deref(), Some("catJAM"));
+        assert!(p.painted && p.last.is_none());
+    }
+    assert!(p.follow(None, at(3500)));
+    assert!(!p.painted);
+    p.advance(at(3660));
+    assert!((p.opacity - 0.5).abs() < 0.01);
+    p.advance(at(3830));
+    assert!(p.visible.is_none() && p.last.is_none());
+}
+
+#[test]
 fn preview_fades_without_restarting_or_accepting_stale_text() {
     let start = Instant::now();
     let at = |ms| start + std::time::Duration::from_millis(ms);
@@ -269,12 +307,12 @@ fn preview_fades_without_restarting_or_accepting_stale_text() {
     p.painted = true;
     assert!(p.change(None, at(200)));
     assert!(!p.painted && p.offered.is_none());
-    p.advance(at(280));
+    p.advance(at(360));
     assert_eq!(p.visible.as_deref(), Some("catJAM"));
     assert!((p.opacity - 0.5).abs() < 0.01);
-    p.advance(at(370));
+    p.advance(at(530));
     assert!(p.visible.is_none() && p.last.is_none());
-    assert!(!p.advance(at(400)));
+    assert!(!p.advance(at(560)));
 }
 
 #[test]
@@ -288,10 +326,10 @@ fn preview_replaces_text_only_after_fading_out() {
     p.advance(at + ms(260));
     assert_eq!(p.visible.as_deref(), Some("catJAM"));
     assert!(!p.painted);
-    p.advance(at + ms(350));
+    p.advance(at + ms(510));
     assert_eq!(p.visible.as_deref(), Some("Kappa"));
     assert_eq!(p.opacity, 0.);
-    p.advance(at + ms(500));
+    p.advance(at + ms(660));
     assert!(p.last.is_none());
     assert_eq!(p.opacity, 1.);
 }
@@ -309,8 +347,8 @@ unsafe fn clear_preview(input: HWND) {
     }
 }
 
-unsafe fn fade_preview(input: HWND, text: Option<&str>) {
-    if PREVIEW.with_borrow_mut(|p| p.change(text, Instant::now())) {
+unsafe fn fade_preview(input: HWND, text: Option<&str>, now: Instant) {
+    if PREVIEW.with_borrow_mut(|p| p.follow(text, now)) {
         if SetTimer(input, PREVIEW_TIMER, 15, None) == 0 {
             PREVIEW.with_borrow_mut(|p| {
                 p.visible.clone_from(&p.offered);
@@ -441,7 +479,7 @@ struct Room {
     limit: usize,
     catalog: crate::catalog::Catalog,
     metrics: crate::metrics::Metrics,
-    dismissed: Option<String>,
+    dismissed: Option<(String, Instant)>,
     arrivals: usize,
     reduced: Vec<spam::Sender>,
     linked: Vec<Room>,
@@ -1007,14 +1045,22 @@ impl App {
             clear_preview(self.input);
             return;
         };
+        if !self.prefs.suggestions || GetWindowTextLengthW(self.input) != 0 {
+            clear_preview(self.input);
+            return;
+        }
         let winner = room.trend(now);
-        let display = self.prefs.suggestions
-            && winner.is_some()
-            && winner != room.dismissed.as_deref()
-            && GetWindowTextLengthW(self.input) == 0;
-        fade_preview(self.input, if display { winner } else { None });
-        if winner != room.dismissed.as_deref() {
-            room.dismissed = None
+        let dismissed = room
+            .dismissed
+            .as_ref()
+            .is_some_and(|(name, _)| Some(name.as_str()) == winner);
+        fade_preview(self.input, winner.filter(|_| !dismissed), now);
+        if let Some((_, until)) = &mut room.dismissed {
+            if dismissed {
+                *until = now + TREND_HOLD;
+            } else if now >= *until {
+                room.dismissed = None;
+            }
         }
     }
     unsafe fn accept_preview(&mut self) -> bool {
@@ -1024,12 +1070,10 @@ impl App {
         let Some(text) = PREVIEW.with_borrow(|p| p.offered.clone().filter(|_| p.painted)) else {
             return false;
         };
-        let active = self
-            .rooms
-            .get(self.active)
-            .and_then(|r| r.trend(Instant::now()));
+        // Tab always takes the exact visible suggestion throughout the hold.
+        let held = PREVIEW.with_borrow(|p| p.hold_until.is_some_and(|end| Instant::now() < end));
         clear_preview(self.input);
-        if active == Some(text.as_str()) {
+        if held && self.rooms.get(self.active).is_some() {
             self.history.reset();
             SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
         }
@@ -2269,9 +2313,13 @@ impl App {
         match (ctrl, k) {
             (false, 27) if focus == self.input && PREVIEW.with_borrow(|p| p.painted) => {
                 if let Some(room) = self.rooms.get_mut(self.active) {
-                    room.dismissed = PREVIEW.with_borrow(|p| p.offered.clone())
+                    room.dismissed = PREVIEW.with_borrow(|p| {
+                        p.offered
+                            .clone()
+                            .map(|name| (name, Instant::now() + TREND_HOLD))
+                    })
                 }
-                fade_preview(self.input, None);
+                clear_preview(self.input);
             }
             (_, 27) if self.selection.range.is_some() => {
                 if self.selection.anchor.take().is_some() {
@@ -2790,7 +2838,10 @@ pub unsafe fn run() {
                     assert_eq!(out.try_recv().unwrap().text, "Kappa");
                     a.refresh_preview(now);
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_some()));
+                    a.refresh_preview(now + std::time::Duration::from_secs(2));
                     a.refresh_preview(now + std::time::Duration::from_secs(3));
+                    assert!(PREVIEW.with_borrow(|p| p.offered.is_some()));
+                    a.refresh_preview(now + std::time::Duration::from_secs(5));
                     assert!(PREVIEW.with_borrow(|p| p.offered.is_none()));
                     assert!(!a.accept_preview());
                     set(input, "keep me");
