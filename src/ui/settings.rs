@@ -100,6 +100,8 @@ enum Schedule {
     Manual,
 }
 
+const SUGGESTION_SECONDS: &[u64] = &[1, 2, 3, 5, 10];
+const DEFAULT_SECONDS: u64 = 2;
 const DEFAULT_CHECK: Schedule = Schedule::Every(15);
 const CHECKS: &[(Schedule, &str)] = &[
     (Schedule::Every(5), "5 minutes"),
@@ -126,6 +128,7 @@ pub(super) struct Prefs {
     pub badges: bool,
     pub highlights: bool,
     pub suggestions: bool,
+    suggestion_seconds: u64,
     pub reasons: Vec<String>,
     pub durations: Vec<String>,
     pub emotes: bool,
@@ -173,6 +176,7 @@ impl Default for Prefs {
             badges: true,
             highlights: true,
             suggestions: true,
+            suggestion_seconds: DEFAULT_SECONDS,
             reasons: default_reasons(),
             durations: commands::default_durations(),
             emotes: true,
@@ -190,6 +194,9 @@ impl Prefs {
             .unwrap_or_default();
         if !CHECKS.iter().any(|&(value, _)| value == p.update_checks) {
             p.update_checks = DEFAULT_CHECK;
+        }
+        if !SUGGESTION_SECONDS.contains(&p.suggestion_seconds) {
+            p.suggestion_seconds = DEFAULT_SECONDS;
         }
         if !LIMITS.contains(&p.limit) {
             p.limit = DEFAULT_LIMIT
@@ -215,6 +222,9 @@ impl Prefs {
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(tmp, path)
+    }
+    pub(super) fn suggestion_hold(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.suggestion_seconds)
     }
     pub(super) fn next_update_check(&self, now: Instant, startup: bool) -> Option<Instant> {
         match self.update_checks {
@@ -284,6 +294,7 @@ enum Item {
     Highlights,
     Emotes,
     Suggestions,
+    SuggestionHold,
     Pause,
     Hover,
     HistorySize,
@@ -359,6 +370,12 @@ const ITEMS: &[(Page, Item, &str, &str)] = &[
         Suggestions,
         "Live suggestions",
         "Use Tab to complete trending emotes",
+    ),
+    (
+        Chat,
+        SuggestionHold,
+        "Autocomplete hold",
+        "Time before a live suggestion fades out",
     ),
     (
         Chat,
@@ -473,6 +490,7 @@ impl Item {
             EmoteSize => EMOTE_HEIGHTS.len(),
             BadgeSize => BADGE_SIZES.len(),
             Spacing => DENSITY.len(),
+            SuggestionHold => SUGGESTION_SECONDS.len(),
             Pause => pacing::MODES.len(),
             HistorySize => LIMITS.len(),
             UpdateFrequency => CHECKS.len(),
@@ -489,6 +507,10 @@ impl Item {
             EmoteSize => format!("{} px", EMOTE_HEIGHTS[i]),
             Zoom => format!("{} px", 10 + i),
             Spacing => DENSITY[i].into(),
+            SuggestionHold => match SUGGESTION_SECONDS[i] {
+                1 => "1 second".into(),
+                seconds => format!("{seconds} seconds"),
+            },
             Pause => format!("{:?}", pacing::MODES[i]),
             HistorySize => LIMITS[i].to_string(),
             UpdateFrequency => CHECKS[i].1.into(),
@@ -781,6 +803,12 @@ impl App {
             Highlights => Toggle(p.highlights),
             Emotes => Toggle(p.emotes),
             Suggestions => Toggle(p.suggestions),
+            SuggestionHold => Choice(
+                SUGGESTION_SECONDS
+                    .iter()
+                    .position(|&s| s == p.suggestion_seconds)
+                    .unwrap(),
+            ),
             Pause => Choice(
                 pacing::MODES
                     .iter()
@@ -859,6 +887,10 @@ impl App {
             Emotes => p.emotes = !p.emotes,
             Suggestions => {
                 p.suggestions = !p.suggestions;
+                clear_preview(self.input);
+            }
+            SuggestionHold => {
+                p.suggestion_seconds = SUGGESTION_SECONDS[index];
                 clear_preview(self.input);
             }
             Pause => self.pacing.mode = pacing::MODES[index],
@@ -1674,6 +1706,14 @@ pub(super) unsafe fn check(a: &mut App) {
     assert!(a.panel.dropdown.is_some());
     a.panel_click(200, 110, 480, 320);
     assert!(a.panel.dropdown.is_none());
+    a.open_panel(Chat);
+    a.panel_click(740 - 50, TOP + 3 * ROW + 25, 740, 800);
+    let menu = a.panel.dropdown.as_ref().unwrap();
+    assert_eq!(menu.key, SuggestionHold);
+    assert_eq!(menu.selected, 1);
+    let (x, y) = (menu.x + 35, menu.y + 4 + OPTION_HEIGHT * 3 + 10);
+    a.panel_click(x, y, 740, 800);
+    assert_eq!(a.prefs.suggestion_seconds, 5);
     a.open_panel(Buffers);
     a.panel_click(740 - 155, TOP + 25, 740, 800);
     let menu = a.panel.dropdown.as_ref().unwrap();
@@ -1824,6 +1864,7 @@ mod tests {
                     HistorySize,
                     Wheel,
                     UpdateFrequency,
+                    SuggestionHold,
                     Spacing,
                 ] {
                     let last = key.count() - 1;
@@ -1930,6 +1971,7 @@ mod tests {
             reasons: vec!["Repeated links".into(), "Spoilers".into()],
             durations: vec!["2h".into(), "30s".into(), "1d".into()],
             update_checks: Schedule::Every(240),
+            suggestion_seconds: 5,
             family: 2,
             emote_px: 48,
             badge_px: 40,
@@ -1953,6 +1995,11 @@ mod tests {
         fs::write(&file, b"{}").unwrap();
         let old = Prefs::from_path(&file);
         assert_eq!(old.update_checks, Schedule::Every(15));
+        assert_eq!(old.suggestion_seconds, 2);
+        fs::write(&file, br#"{"suggestion_seconds":999,"suggestions":false}"#).unwrap();
+        let invalid = Prefs::from_path(&file);
+        assert_eq!(invalid.suggestion_seconds, 2);
+        assert!(!invalid.suggestions);
         assert_eq!(old.durations, commands::default_durations());
         assert_eq!(old.reasons, default_reasons());
         assert_eq!(old.badge_size(10), 22);

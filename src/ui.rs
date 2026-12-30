@@ -200,7 +200,7 @@ impl Glide {
 // There is one composer per UI thread. Keep ghost text outside the native
 // EDIT buffer so Copy, Enter, drafts and history see only user-entered text.
 const PREVIEW_TIMER: usize = 3;
-const TREND_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+const DISMISS_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 struct Preview {
@@ -213,13 +213,13 @@ struct Preview {
 }
 
 impl Preview {
-    fn follow(&mut self, winner: Option<&str>, now: Instant) -> bool {
+    fn follow(&mut self, winner: Option<&str>, now: Instant, hold: std::time::Duration) -> bool {
         // Renew only on a real match. Missing votes and brief rival trends
         // must neither restart the animation nor prolong a stale suggestion.
         if self.offered.as_deref() != winner && self.hold_until.is_some_and(|end| now < end) {
             return false;
         }
-        self.hold_until = winner.map(|_| now + TREND_HOLD);
+        self.hold_until = winner.map(|_| now + hold);
         self.change(winner, now)
     }
 
@@ -270,7 +270,8 @@ fn brief_dips_and_competing_trends_do_not_flash_the_preview() {
     let start = Instant::now();
     let at = |ms| start + std::time::Duration::from_millis(ms);
     let mut p = Preview::default();
-    assert!(p.follow(Some("catJAM"), start));
+    let hold = settings::Prefs::default().suggestion_hold();
+    assert!(p.follow(Some("catJAM"), start, hold));
     p.advance(at(150));
     p.painted = true;
     for (ms, winner) in [
@@ -279,11 +280,11 @@ fn brief_dips_and_competing_trends_do_not_flash_the_preview() {
         (1500, Some("catJAM")),
         (3400, None),
     ] {
-        assert!(!p.follow(winner, at(ms)));
+        assert!(!p.follow(winner, at(ms), hold));
         assert_eq!(p.offered.as_deref(), Some("catJAM"));
         assert!(p.painted && p.last.is_none());
     }
-    assert!(p.follow(None, at(3500)));
+    assert!(p.follow(None, at(3500), hold));
     assert!(!p.painted);
     p.advance(at(3660));
     assert!((p.opacity - 0.5).abs() < 0.01);
@@ -313,6 +314,22 @@ fn preview_fades_without_restarting_or_accepting_stale_text() {
     p.advance(at(530));
     assert!(p.visible.is_none() && p.last.is_none());
     assert!(!p.advance(at(560)));
+}
+
+#[test]
+fn preview_respects_custom_hold_before_fading() {
+    let start = Instant::now();
+    for seconds in [1, 3, 5, 10] {
+        let mut p = Preview::default();
+        let hold = std::time::Duration::from_secs(seconds);
+        assert!(p.follow(Some("catJAM"), start, hold));
+        assert!(!p.follow(
+            None,
+            start + hold - std::time::Duration::from_millis(1),
+            hold
+        ));
+        assert!(p.follow(None, start + hold, hold));
+    }
 }
 
 #[test]
@@ -347,8 +364,8 @@ unsafe fn clear_preview(input: HWND) {
     }
 }
 
-unsafe fn fade_preview(input: HWND, text: Option<&str>, now: Instant) {
-    if PREVIEW.with_borrow_mut(|p| p.follow(text, now)) {
+unsafe fn fade_preview(input: HWND, text: Option<&str>, now: Instant, hold: std::time::Duration) {
+    if PREVIEW.with_borrow_mut(|p| p.follow(text, now, hold)) {
         if SetTimer(input, PREVIEW_TIMER, 15, None) == 0 {
             PREVIEW.with_borrow_mut(|p| {
                 p.visible.clone_from(&p.offered);
@@ -1054,10 +1071,15 @@ impl App {
             .dismissed
             .as_ref()
             .is_some_and(|(name, _)| Some(name.as_str()) == winner);
-        fade_preview(self.input, winner.filter(|_| !dismissed), now);
+        fade_preview(
+            self.input,
+            winner.filter(|_| !dismissed),
+            now,
+            self.prefs.suggestion_hold(),
+        );
         if let Some((_, until)) = &mut room.dismissed {
             if dismissed {
-                *until = now + TREND_HOLD;
+                *until = now + DISMISS_HOLD;
             } else if now >= *until {
                 room.dismissed = None;
             }
@@ -2316,7 +2338,7 @@ impl App {
                     room.dismissed = PREVIEW.with_borrow(|p| {
                         p.offered
                             .clone()
-                            .map(|name| (name, Instant::now() + TREND_HOLD))
+                            .map(|name| (name, Instant::now() + DISMISS_HOLD))
                     })
                 }
                 clear_preview(self.input);
