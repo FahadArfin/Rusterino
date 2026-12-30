@@ -92,19 +92,6 @@ impl Scroll {
         self.offset = count as f32;
         self.hold = Some((now, Duration::from_millis(if hover { 0 } else { ms })));
     }
-    pub fn progress(&self, now: Instant) -> Option<f32> {
-        let (start, duration) = self.hold?;
-        if duration.is_zero() {
-            return Some(1.);
-        }
-        if duration < Duration::from_millis(300) {
-            return None;
-        }
-        Some(
-            (1. - now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32())
-                .max(0.),
-        )
-    }
     pub fn release_if_due(&mut self, now: Instant, hover: bool) -> bool {
         let Some((start, duration)) = self.hold else {
             return false;
@@ -113,8 +100,9 @@ impl Scroll {
             self.hold = Some((start, Duration::ZERO));
         } else if now >= start + duration {
             self.resume(now);
+            return true;
         }
-        true
+        false
     }
     pub fn resume(&mut self, now: Instant) {
         if let Some((_, duration)) = self.hold.take() {

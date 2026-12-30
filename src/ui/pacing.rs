@@ -293,7 +293,8 @@ mod tests {
         r.poll(true, true, &logins);
         assert!(!r.pace(Mode::Off, false, now));
         assert!(r.pace(Mode::Balanced, false, now));
-        assert_eq!(r.scroll.progress(after(600)), Some(0.5));
+        assert!(!r.pace(Mode::Balanced, false, after(600)));
+        assert!(r.scroll.automatic() && !r.scroll.moving());
         assert!(!r.scroll.paused());
         burst(&tx, 30, now, false);
         r.poll(true, true, &logins);
@@ -331,7 +332,7 @@ mod tests {
         burst(&tx, 1, now, false);
         r.poll(true, true, &Default::default());
         assert!(r.pace(Mode::Off, true, now));
-        assert_eq!(r.scroll.progress(now), Some(1.));
+        assert!(r.scroll.automatic() && !r.scroll.moving());
         r.pace(Mode::Off, false, now);
         assert!(r.scroll.moving());
     }
@@ -349,7 +350,7 @@ mod tests {
         r.combined = true;
         assert!(r.pace(Mode::Balanced, false, t));
         assert_eq!(r.scroll.offset, 16.);
-        assert_eq!(r.scroll.progress(t), Some(1.));
+        assert!(r.scroll.automatic() && !r.scroll.moving());
         r.choose(Site::Kick);
         assert!(!r.scroll.automatic());
         assert_eq!(r.lines.len(), 22);

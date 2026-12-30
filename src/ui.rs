@@ -199,27 +199,129 @@ impl Glide {
 }
 // There is one composer per UI thread. Keep ghost text outside the native
 // EDIT buffer so Copy, Enter, drafts and history see only user-entered text.
+const PREVIEW_TIMER: usize = 3;
+
 #[derive(Default)]
 struct Preview {
     offered: Option<String>,
+    visible: Option<String>,
     painted: bool,
+    opacity: f32,
+    last: Option<Instant>,
 }
+
+impl Preview {
+    fn change(&mut self, text: Option<&str>, now: Instant) -> bool {
+        if self.offered.as_deref() == text {
+            return false;
+        }
+        self.offered = text.map(str::to_owned);
+        self.painted = false;
+        if self.visible.is_none() {
+            self.visible.clone_from(&self.offered);
+        }
+        self.last.get_or_insert(now);
+        true
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let Some(last) = self.last else { return false };
+        let elapsed = now.saturating_duration_since(last).as_secs_f32();
+        self.last = Some(now);
+        if self.visible != self.offered {
+            self.opacity = (self.opacity - elapsed / 0.16).max(0.);
+            if self.opacity == 0. {
+                self.visible.clone_from(&self.offered);
+            }
+        } else {
+            self.opacity = (self.opacity + elapsed / 0.14).min(1.);
+        }
+        if self.visible.is_none() || (self.visible == self.offered && self.opacity == 1.) {
+            self.last = None;
+        }
+        true
+    }
+
+    fn tint(&self, color: u32) -> u32 {
+        let t = self.opacity * self.opacity * (3. - 2. * self.opacity);
+        let channel = |shift: u32| {
+            let a = ((FIELD >> shift) & 255) as f32;
+            let b = ((color >> shift) & 255) as f32;
+            ((a + (b - a) * t).round() as u32) << shift
+        };
+        channel(16) | channel(8) | channel(0)
+    }
+}
+
+#[test]
+fn preview_fades_without_restarting_or_accepting_stale_text() {
+    let start = Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    let mut p = Preview::default();
+    assert!(p.change(Some("catJAM"), start));
+    assert_eq!(p.tint(WHITE), FIELD);
+    p.advance(at(70));
+    assert!((p.opacity - 0.5).abs() < 0.01);
+    assert!(!p.change(Some("catJAM"), at(120)));
+    p.advance(at(150));
+    assert_eq!(p.tint(WHITE), WHITE);
+    assert!(p.last.is_none());
+    p.painted = true;
+    assert!(p.change(None, at(200)));
+    assert!(!p.painted && p.offered.is_none());
+    p.advance(at(280));
+    assert_eq!(p.visible.as_deref(), Some("catJAM"));
+    assert!((p.opacity - 0.5).abs() < 0.01);
+    p.advance(at(370));
+    assert!(p.visible.is_none() && p.last.is_none());
+    assert!(!p.advance(at(400)));
+}
+
+#[test]
+fn preview_replaces_text_only_after_fading_out() {
+    let mut p = Preview::default();
+    let at = Instant::now();
+    let ms = std::time::Duration::from_millis;
+    p.change(Some("catJAM"), at);
+    p.advance(at + ms(150));
+    p.change(Some("Kappa"), at + ms(180));
+    p.advance(at + ms(260));
+    assert_eq!(p.visible.as_deref(), Some("catJAM"));
+    assert!(!p.painted);
+    p.advance(at + ms(350));
+    assert_eq!(p.visible.as_deref(), Some("Kappa"));
+    assert_eq!(p.opacity, 0.);
+    p.advance(at + ms(500));
+    assert!(p.last.is_none());
+    assert_eq!(p.opacity, 1.);
+}
+
 thread_local! {
     static PREVIEW: std::cell::RefCell<Preview>=std::cell::RefCell::new(Preview::default());
 }
-unsafe fn offer(input: HWND, text: Option<&str>) {
-    let changed = PREVIEW.with_borrow_mut(|p| {
-        if p.offered.as_deref() == text {
-            return false;
-        }
-        p.offered = text.map(str::to_owned);
-        p.painted = false;
-        true
-    });
-    if changed {
+
+// Typing, accepting, and changing rooms must clear the overlay immediately.
+unsafe fn clear_preview(input: HWND) {
+    if PREVIEW.with_borrow(|p| p.visible.is_some()) {
+        PREVIEW.set(Preview::default());
+        KillTimer(input, PREVIEW_TIMER);
         InvalidateRect(input, null(), 1);
     }
 }
+
+unsafe fn fade_preview(input: HWND, text: Option<&str>) {
+    if PREVIEW.with_borrow_mut(|p| p.change(text, Instant::now())) {
+        if SetTimer(input, PREVIEW_TIMER, 15, None) == 0 {
+            PREVIEW.with_borrow_mut(|p| {
+                p.visible.clone_from(&p.offered);
+                p.opacity = 1.;
+                p.last = None;
+            });
+        }
+        InvalidateRect(input, null(), 1);
+    }
+}
+
 unsafe fn draw_preview(input: HWND, dc: HDC) {
     if dc.is_null() || GetWindowTextLengthW(input) != 0 {
         return;
@@ -231,7 +333,7 @@ unsafe fn draw_preview(input: HWND, dc: HDC) {
     SetBkMode(dc, TRANSPARENT as i32);
     PREVIEW.with_borrow_mut(|p| {
         p.painted = false;
-        let Some(text) = &p.offered else { return };
+        let Some(text) = &p.visible else { return };
         let chars = wide(text);
         let mut sz = SIZE::default();
         if GetTextExtentPoint32W(dc, chars.as_ptr(), chars.len() as i32 - 1, &mut sz) == 0
@@ -239,10 +341,28 @@ unsafe fn draw_preview(input: HWND, dc: HDC) {
         {
             return;
         }
-        label(dc, 4, 0, sz.cx + 3, bounds.bottom, text, 0xa0a1ae, false);
-        rect(dc, sz.cx + 14, 1, 36, bounds.bottom - 2, 0x424350);
-        label(dc, sz.cx + 14, 0, 36, bounds.bottom, "Tab", 0xccced8, true);
-        p.painted = true;
+        label(
+            dc,
+            4,
+            0,
+            sz.cx + 3,
+            bounds.bottom,
+            text,
+            p.tint(0xa0a1ae),
+            false,
+        );
+        rect(dc, sz.cx + 14, 1, 36, bounds.bottom - 2, p.tint(0x424350));
+        label(
+            dc,
+            sz.cx + 14,
+            0,
+            36,
+            bounds.bottom,
+            "Tab",
+            p.tint(0xccced8),
+            true,
+        );
+        p.painted = p.opacity > 0. && p.visible == p.offered;
     });
     RestoreDC(dc, saved);
 }
@@ -256,6 +376,17 @@ unsafe extern "system" fn composer_proc(
     _data: usize,
 ) -> isize {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    if _id == 1 && m == WM_TIMER && w == PREVIEW_TIMER {
+        let (changed, running) =
+            PREVIEW.with_borrow_mut(|p| (p.advance(Instant::now()), p.last.is_some()));
+        if !running {
+            KillTimer(input, PREVIEW_TIMER);
+        }
+        if changed {
+            InvalidateRect(input, null(), 1);
+        }
+        return 0;
+    }
     // Only the message field selects the full draft. Search and channel
     // fields keep the native double-click word selection.
     if _id == 1 && m == WM_LBUTTONDBLCLK {
@@ -274,7 +405,7 @@ unsafe extern "system" fn composer_proc(
     }
     if m == WM_PAINT && GetWindowTextLengthW(input) == 0 {
         let dc = GetDC(input);
-        if _id == 1 && PREVIEW.with_borrow(|p| p.offered.is_some()) {
+        if _id == 1 && PREVIEW.with_borrow(|p| p.visible.is_some()) {
             draw_preview(input, dc)
         } else {
             let mut r = RECT::default();
@@ -617,7 +748,7 @@ impl App {
         self.joining = false;
         ShowWindow(self.channel, SW_HIDE);
         self.picker.dirty = true;
-        offer(self.input, None);
+        clear_preview(self.input);
         self.next_preview = Instant::now();
         self.selection = Selection::default();
         self.history.reset();
@@ -873,7 +1004,7 @@ impl App {
     unsafe fn refresh_preview(&mut self, now: Instant) {
         self.next_preview = now + std::time::Duration::from_millis(120);
         let Some(room) = self.rooms.get_mut(self.active) else {
-            offer(self.input, None);
+            clear_preview(self.input);
             return;
         };
         let winner = room.trend(now);
@@ -881,7 +1012,7 @@ impl App {
             && winner.is_some()
             && winner != room.dismissed.as_deref()
             && GetWindowTextLengthW(self.input) == 0;
-        offer(self.input, if display { winner } else { None });
+        fade_preview(self.input, if display { winner } else { None });
         if winner != room.dismissed.as_deref() {
             room.dismissed = None
         }
@@ -897,7 +1028,7 @@ impl App {
             .rooms
             .get(self.active)
             .and_then(|r| r.trend(Instant::now()));
-        offer(self.input, None);
+        clear_preview(self.input);
         if active == Some(text.as_str()) {
             self.history.reset();
             SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
@@ -906,7 +1037,7 @@ impl App {
     }
     unsafe fn tick(&mut self) {
         if self.selection.anchor.is_some() {
-            offer(self.input, None);
+            clear_preview(self.input);
         }
         if self.selection.anchor.is_some() {
             if GetCapture() == self.hw {
@@ -1618,19 +1749,6 @@ impl App {
                 }
             }
             RestoreDC(dc, saved);
-            if !in_thread
-                && !self.picker.open
-                && let Some(progress) = r.scroll.progress(now)
-            {
-                rect(
-                    dc,
-                    12,
-                    edge - 2,
-                    ((w - 24) as f32 * progress).round() as i32,
-                    2,
-                    0x60afff,
-                );
-            }
             if banner > 0 && !self.picker.open {
                 let top = edge - banner;
                 let hot = self.pointer.is_some_and(|(_, y)| (top..edge).contains(&y));
@@ -1944,7 +2062,7 @@ impl App {
     }
     unsafe fn scroll(&mut self, d: i32) {
         self.hover_since = None;
-        offer(self.input, None);
+        clear_preview(self.input);
         if self.selection.anchor.is_some() {
             return;
         }
@@ -2153,7 +2271,7 @@ impl App {
                 if let Some(room) = self.rooms.get_mut(self.active) {
                     room.dismissed = PREVIEW.with_borrow(|p| p.offered.clone())
                 }
-                offer(self.input, None);
+                fade_preview(self.input, None);
             }
             (_, 27) if self.selection.range.is_some() => {
                 if self.selection.anchor.take().is_some() {
@@ -2240,7 +2358,7 @@ unsafe extern "system" fn proc(hw: HWND, m: u32, w: usize, l: isize) -> isize {
                 InvalidateRect(hw, null(), 0);
             }
             if GetDlgCtrlID(l as HWND) == 101 {
-                offer(l as HWND, None)
+                clear_preview(l as HWND)
             }
             InvalidateRect(l as HWND, null(), 1);
         }
@@ -2654,6 +2772,9 @@ pub unsafe fn run() {
                     set(input, "");
                     a.refresh_preview(now);
                     assert!(!a.accept_preview()); // never accept before paint
+                    PREVIEW.with_borrow_mut(|p| {
+                        p.advance(Instant::now() + std::time::Duration::from_millis(80))
+                    });
                     let dc = GetDC(input);
                     draw_preview(input, dc);
                     ReleaseDC(input, dc);

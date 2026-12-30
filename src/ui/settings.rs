@@ -859,7 +859,7 @@ impl App {
             Emotes => p.emotes = !p.emotes,
             Suggestions => {
                 p.suggestions = !p.suggestions;
-                offer(self.input, None);
+                clear_preview(self.input);
             }
             Pause => self.pacing.mode = pacing::MODES[index],
             Hover => self.pacing.hover = !self.pacing.hover,

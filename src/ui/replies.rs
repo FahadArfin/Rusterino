@@ -194,7 +194,7 @@ impl App {
         self.notice.clear();
         self.selection = Selection::default();
         self.history.reset();
-        offer(self.input, None);
+        clear_preview(self.input);
         SetFocus(self.input);
         let end = GetWindowTextLengthW(self.input);
         SendMessageW(self.input, 0xb1, end as usize, end as isize);

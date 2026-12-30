@@ -26,7 +26,7 @@
 - **Follow several streams.** Switch tabs or link the same streamer across services. Combine chats when signed in to all three platforms.
 - **Catch a message before it scrolls away.** Adaptive pauses group busy chat into short batches. [Scroll up to read](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/pause.png) and click the banner to catch up.
 - **Reply without losing your place.** Mentions of your account light up in blue. Click a message for Reply and Copy, or use **Ctrl+↑ / ↓** to choose a message.
-- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. Press **Tab** to accept a live suggestion and **Enter** to send.
+- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion and its Tab hint fade in and out as chat changes. Press **Tab** to accept a live suggestion and **Enter** to send.
 
 ## Memory tests
 
@@ -158,7 +158,7 @@ Open **Settings → Messages → Adaptive pause**. The setting applies to all ta
 | 40–79 | 650 ms | 1.2 s | 1.8 s |
 | 80+ | 1 s | 2 s | 2.5 s |
 
-Five matching messages within a second can trigger a longer break. A thin blue line above the input counts down longer breaks. Incoming messages continue to arrive, then scroll into view together. Combined tabs count all displayed sources. Polling services may deliver several messages at once.
+Five matching messages within a second can trigger a longer break. Incoming messages continue to arrive, then scroll into view together. Combined tabs count all displayed sources. Polling services may deliver several messages at once.
 
 **Pause on hover** is independent and off by default. Rest the pointer over a message for a quarter second to hold incoming chat until you move away. Scroll up to take manual control. **End** returns to live chat.
 
