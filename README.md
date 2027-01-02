@@ -26,7 +26,7 @@
 - **Follow several streams.** Switch tabs or link the same streamer across services. Combine chats when signed in to all three platforms.
 - **Catch a message before it scrolls away.** Adaptive pauses group busy chat into short batches. [Scroll up to read](https://raw.githubusercontent.com/FahadArfin/Rusterino/main/site/pause.png) and click the banner to catch up.
 - **Reply without losing your place.** Mentions of your account light up in blue. Click a message for Reply and Copy, or use **Ctrl+↑ / ↓** to choose a message.
-- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion stays available for two seconds after its last match by default, then fades out. Choose 1, 2, 3, 5 or 10 seconds under **Settings → Messages → Autocomplete hold**. Press **Tab** to accept a live suggestion and **Enter** to send.
+- **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion stays available for two seconds after its last match by default, then fades out. Choose 1, 2, 3, 5 or 10 seconds under **Settings → Messages → Autocomplete hold**. Press **Tab** to insert an emote followed by a space. Keep typing or press **Enter** to send.
 
 ## Memory tests
 
@@ -93,7 +93,7 @@ Timeouts leave earlier messages dimmed in chat and show the username and duratio
 
 ## Twitch badges
 
-Hover over a badge beside a username to see its name. **Settings → Appearance → User badges** shows or hides them. Badge images load as messages become visible and share the bounded emote cache.
+Hover over an emote in chat to see the exact code the sender used. Hover over a badge beside a username to see its name. **Settings → Appearance → User badges** shows or hides them. Badge images load as messages become visible and share the bounded emote cache.
 
 - Signed-in Twitch chat uses Twitch’s global and channel catalogs, including custom subscriber and Bits tiers. Guest chat uses a smaller public catalog.
 - FrankerFaceZ moderator and VIP artwork takes precedence when a channel supplies it.

@@ -307,10 +307,12 @@ pub(super) unsafe fn check(a: &mut App) {
     PREVIEW.with_borrow_mut(|p| p.advance(now + std::time::Duration::from_millis(200)));
     draw_preview(input, dc);
     assert!(a.accept_preview());
-    assert_eq!(read(input), "monkaE");
+    assert_eq!(read(input), "monkaE ");
     a.refresh_suggestions();
     assert!(!a.suggestions.visible());
     assert_eq!(a.draw_inline(dc), 1);
+    SendMessageW(input, WM_CHAR, 'x' as usize, 1);
+    assert_eq!(read(input), "monkaE x");
     a.rooms[0]
         .catalog
         .extend(vec![entry("LOL", Provider::Seven, true)]);

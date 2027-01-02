@@ -1108,7 +1108,13 @@ impl App {
                 self.picker.dirty = true;
             }
             self.history.reset();
-            SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
+            // Use the picker’s native undoable insertion for emote codes.
+            // Multi-word chat trends keep their original wording.
+            if text.contains(char::is_whitespace) {
+                SendMessageW(self.input, 0xc2, 1, wide(&text).as_ptr() as isize);
+            } else {
+                completion::insert(self.input, &text);
+            }
             // The accepted trend is complete, not a new prefix to search.
             self.refresh_suggestions();
             self.suggestions.dismiss();
@@ -1382,7 +1388,7 @@ impl App {
         }
         let chat_top = self.chat_top();
         self.animating = false;
-        let mut badge_hint = None;
+        let mut art_hint = None;
         self.selection.spans.clear();
         self.message_buttons.clear();
         self.contexts.clear();
@@ -1697,7 +1703,7 @@ impl App {
                             && (by..by + size).contains(&py)
                             && py < edge - banner
                         {
-                            badge_hint = Some((bx, by, size, item.title.clone()));
+                            art_hint = Some((bx, by, size, item.title.clone()));
                         }
                         bx += size + 3;
                     }
@@ -1750,12 +1756,22 @@ impl App {
                         }
                         self.animating |= b.animated() && y + lineh >= chat_top;
                         let height = ((width * b.h + b.w / 2) / b.w.max(1)).clamp(1, emote_h);
+                        let top = y + (lineh - height) / 2;
+                        if let Some((px, py)) = self.pointer
+                            && (x..x + width).contains(&px)
+                            && (top..top + height).contains(&py)
+                            && py < edge - banner
+                            && self.selection.anchor.is_none()
+                        {
+                            // Use the original token, including channel aliases and case.
+                            art_hint = Some((x, top, height, word));
+                        }
                         blend_pixels(
                             dc,
                             b.chat_pixels(width, height),
                             (width, height),
                             x,
-                            y + (lineh - height) / 2,
+                            top,
                             width,
                             height,
                         );
@@ -1925,7 +1941,7 @@ impl App {
         } else if self.can_suggest() {
             self.draw_suggestions(dc, w, h);
         }
-        if let Some((bx, by, size, title)) = badge_hint
+        if let Some((bx, by, size, title)) = art_hint
             && !self.suggestions.visible()
             && self.card.is_none()
             && !self.picker.open
@@ -2887,7 +2903,7 @@ pub unsafe fn run() {
                     a.send(false);
                     assert!(out.try_recv().is_err());
                     assert!(a.accept_preview());
-                    assert_eq!(read(input), "Kappa");
+                    assert_eq!(read(input), "Kappa ");
                     assert!(out.try_recv().is_err());
                     a.send(false);
                     assert_eq!(out.try_recv().unwrap().text, "Kappa");
