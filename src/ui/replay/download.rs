@@ -166,7 +166,34 @@ fn install(dir: &Path, work: &Path, owner: &Weak<()>) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn fetch(
+pub(super) fn cached(
+    id: String,
+    dir: PathBuf,
+    allow_install: bool,
+    path: PathBuf,
+    owner: Weak<()>,
+    status: Sender<&'static str>,
+) -> Result<Archive> {
+    if path.is_file() {
+        let _ = status.send("Loading saved Twitch chat…");
+        if let Ok(a) = store::restore(&path, &owner, auth::now()) {
+            return Ok(a);
+        }
+        if owner.strong_count() == 0 {
+            return Err(UNAVAILABLE);
+        }
+        // Preserve a fresh file on transient read failures. Successful saves replace it atomically.
+        if !store::available(&path) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let mut archive = fetch(id, dir, allow_install, owner.clone(), status.clone())?;
+    let _ = status.send("Saving chat for offline replay…");
+    // A full or read-only drive should not block playback of a valid download.
+    let _ = store::save(&path, &mut archive, &owner, auth::now());
+    Ok(archive)
+}
+fn fetch(
     id: String,
     dir: PathBuf,
     allow_install: bool,

@@ -36,6 +36,8 @@ Use only chats you have permission to download. This third-party integration dep
 
 Pause the video, enter the matching chat time in the bottom bar (for example `1:23:45`), and press **Enter** as you resume the video. Chat runs at 1×. Use **−5s** or **+5s** to adjust for different stream start times. If you pause or skip in Kick, pause the replay or enter a new time in Rusterino. The second clock value is the last message time.
 
+**Resume later.** Paste the same Twitch link again to open the saved chat paused at your last position. Select **Resume** when the video is ready. Rusterino saves a compressed copy for 30 days from download. Reopening or moving the playhead does not extend that period. Cleanup runs at startup and hourly while the app is running. Local file imports stay separate.
+
 Replay is read-only and never sends chat. It runs without a browser extension. The pasted link identifies the broadcast. You control the replay time manually. Only one replay is open at a time. Opening a new export replaces it. The importer supports up to one million messages and 512 MiB of indexed message data.
 
 ## Memory tests

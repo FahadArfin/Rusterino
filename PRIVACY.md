@@ -18,6 +18,8 @@ Rusterino connects directly to chat and content providers. The project runs no c
 
 Pasting a Twitch VOD link in the join or replay field and pressing Enter uses an optional third-party helper. After first-use approval, Rusterino downloads TwitchDownloaderCLI from GitHub and keeps it under `%LOCALAPPDATA%\Rusterino\helpers`. The helper requests public Twitch chat using the video ID. Rusterino does not pass it the URL query string, browser cookies or saved account tokens. The temporary JSON is removed after import. Interrupted downloads can leave temporary files in the helper folder. Close Rusterino and remove that folder to uninstall the helper and clear any leftovers.
 
+Downloaded VODs are cached under `%LOCALAPPDATA%\Rusterino\vod-cache` by video ID. The compressed files contain timestamps, display names, chat text, name colors, Twitch emote codes and IDs, and your playback position. They are not encrypted. Position is saved on pause and close and approximately every 30 seconds during playback. Files expire 30 days after download. Rusterino checks for expired files at startup and hourly while running. Close the app and delete the vod-cache folder to clear it sooner. Local files you open manually are excluded.
+
 VOD Replay reads the downloaded chat or a chat export you select and indexes messages in a temporary file on your PC. Windows removes it when the file handle closes. Rusterino does not upload the file or track browser playback. Displaying Twitch emotes can request images by ID from Twitch. Your original file stays in place.
 
 Rusterino keeps drafts, live chat history, message recall and suggestions in memory. Copying text puts it on the Windows clipboard, where clipboard history or synchronization may retain it.

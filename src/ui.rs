@@ -726,6 +726,7 @@ struct App {
     frozen_shift: i32,
     refreshing: [bool; 3],
     next_refresh: Instant,
+    next_prune: Instant,
     next_check: Option<Instant>,
     last_check: Option<settings::LastCheck>,
     checking: bool,
@@ -1158,6 +1159,10 @@ impl App {
             }
             self.selection.anchor = None;
             self.update();
+        }
+        if !self.testing && Instant::now() >= self.next_prune {
+            self.next_prune = Instant::now() + std::time::Duration::from_secs(3600);
+            replay::cleanup();
         }
         if self.next_check.is_some_and(|due| Instant::now() >= due) {
             self.check(false)
@@ -2761,6 +2766,7 @@ pub unsafe fn run() {
         frozen_shift: 0,
         refreshing: [false; 3],
         next_refresh: Instant::now(),
+        next_prune: Instant::now(),
         release: None,
         downloading: false,
         update_error: None,

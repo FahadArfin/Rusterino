@@ -1,5 +1,6 @@
 //! Read-only Twitch chat replay with an independent, monotonic clock.
 mod download;
+mod store;
 use super::*;
 use serde::{
     Deserialize, Serialize,
@@ -11,6 +12,7 @@ use std::{
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::PathBuf,
 };
+pub(super) use store::cleanup;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 fn timestamp(text: &str) -> Option<u32> {
@@ -105,6 +107,7 @@ fn text_row(line: &str) -> Option<(u32, Row)> {
 // Stream large exports one comment at a time. Keep only two u32s per message
 // and a bounded chat window in RAM. Windows removes the spool on handle close.
 struct Archive {
+    bookmark: Option<store::Bookmark>,
     index: Vec<(u32, u32)>,
     input: BufReader<File>,
     next: usize,
@@ -161,6 +164,7 @@ impl Builder {
         let mut file = self.output.into_inner().map_err(|e| e.into_error())?;
         file.rewind()?;
         Ok(Archive {
+            bookmark: None,
             index: self.index,
             input: BufReader::new(file),
             next: 0,
@@ -274,6 +278,7 @@ impl Archive {
 #[derive(Default)]
 pub(super) struct Replay {
     _owner: std::sync::Arc<()>,
+    vod_id: Option<String>,
     pending: Option<Receiver<Result<Archive>>>,
     progress: Option<Receiver<&'static str>>,
     archive: Option<Archive>,
@@ -283,6 +288,10 @@ pub(super) struct Replay {
 }
 impl Replay {
     pub(super) fn shutdown(&mut self) {
+        let ms = self.position(Instant::now());
+        if let Some(book) = self.archive.as_mut().and_then(|a| a.bookmark.as_mut()) {
+            book.checkpoint(ms, true);
+        }
         // Allow the worker to reap a running downloader and remove its temporary JSON.
         if let Some(rx) = self.pending.take() {
             self._owner = Default::default();
@@ -305,6 +314,8 @@ impl Replay {
         let ready = self.archive.is_some();
         let action = if self.running.is_some() {
             "Pause"
+        } else if self.shown > 0 && self.archive.as_ref().is_some_and(|a| self.shown < a.end()) {
+            "Resume"
         } else {
             "Play"
         };
@@ -326,12 +337,25 @@ impl Replay {
             );
         }
         let mut clock = display(self.shown);
-        if w >= 430
+        let unsaved =
+            self.vod_id.is_some() && self.archive.as_ref().is_some_and(|a| a.bookmark.is_none());
+        if unsaved && w >= 430 {
+            clock += "  •  Not saved";
+        } else if w >= 430
             && let Some(a) = &self.archive
         {
             clock += &format!("  /  {}", display(a.end()));
         }
-        label(dc, 162, y, w - 228, 36, &clock, WHITE, true);
+        label(
+            dc,
+            162,
+            y,
+            w - 228,
+            36,
+            &clock,
+            if unsaved { ACCENT } else { WHITE },
+            true,
+        );
     }
 }
 impl Room {
@@ -352,6 +376,7 @@ impl Room {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => return dirty,
                 Ok(Ok(a)) => {
+                    r.base = a.bookmark.as_ref().map_or(0, |b| b.position);
                     r.archive = Some(a);
                     self.status = "Press Play or enter a time below".into();
                 }
@@ -372,6 +397,9 @@ impl Room {
             r.running = None;
             r.base = ms;
             dirty = true;
+        }
+        if let Some(book) = a.bookmark.as_mut() {
+            book.checkpoint(ms, r.running.is_none());
         }
         match a.advance(ms, self.limit, &mut self.lines) {
             Ok(0) => return dirty,
@@ -445,12 +473,24 @@ impl App {
             self.say("Replay is loading • Close the replay tab to cancel");
             return;
         }
+        if let (Some(i), Some(id)) = (existing, &vod)
+            && self.rooms[i]
+                .replay
+                .as_ref()
+                .is_some_and(|r| r.archive.is_some() && r.vod_id.as_ref() == Some(id))
+        {
+            self.select(i);
+            set(self.input, "");
+            return;
+        }
+        let vod_id = vod.clone();
         let (progress, updates) = channel();
         let task: Box<dyn FnOnce(std::sync::Weak<()>) -> Result<Archive> + Send> = if let Some(id) =
             vod
         {
             let dir = download::directory();
-            let install = !download::installed(&dir);
+            let cache = store::path(&id);
+            let install = !store::available(&cache) && !download::installed(&dir);
             if install {
                 let prompt = wide(
                     "Download TwitchDownloaderCLI 1.56.7 from lay295/TwitchDownloader on GitHub (38 MiB once)?\n\nRusterino verifies and runs this third-party helper to fetch public chat by video ID. No saved login is passed. Only download chat you have permission to use.",
@@ -465,7 +505,7 @@ impl App {
                     return;
                 }
             }
-            Box::new(move |weak| download::fetch(id, dir, install, weak, progress))
+            Box::new(move |weak| download::cached(id, dir, install, cache, weak, progress))
         } else {
             let mut path = vec![0u16; 32768];
             let filter = wide("Twitch chat exports (*.json, *.txt)\0*.json;*.txt\0");
@@ -511,6 +551,7 @@ impl App {
         room.status = "Opening Twitch chat…".into();
         room.replay = Some(Replay {
             _owner: owner,
+            vod_id,
             pending: Some(rx),
             progress: Some(updates),
             ..Default::default()
