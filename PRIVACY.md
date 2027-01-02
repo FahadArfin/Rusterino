@@ -16,7 +16,9 @@ Rusterino connects directly to chat and content providers. The project runs no c
 
 ## Local data and controls
 
-Rusterino keeps drafts, chat history, message recall and suggestions in memory. Copying text puts it on the Windows clipboard, where clipboard history or synchronization may retain it.
+VOD Replay reads a chat export you select and indexes messages in a temporary file on your PC. Windows removes it when the file handle closes. Rusterino does not upload the file or track browser playback. Displaying Twitch emotes can request images by ID from Twitch. Your original file stays in place.
+
+Rusterino keeps drafts, live chat history, message recall and suggestions in memory. Copying text puts it on the Windows clipboard, where clipboard history or synchronization may retain it.
 
 Under `%LOCALAPPDATA%\Rusterino`, the app saves the last update check time and whether it failed, tabs and zoom, appearance, chat history limits, pause settings, favorite and recent emote identifiers (including up to 64 picked or pasted emotes and emoji for autocomplete), and saved logins protected with Windows DPAPI. Optional `providers.json` API settings are plain text and may contain secrets. Keep this folder private. Settings persist across updates. When updating with unsent drafts, Rusterino temporarily saves draft text, platforms and channel names in a Windows DPAPI-encrypted file in this folder. It deletes the file after restoration. An interrupted update or failed restoration may leave an encrypted backup. Drafts are never sent automatically.
 

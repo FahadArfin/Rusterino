@@ -50,6 +50,9 @@ impl App {
     pub(super) unsafe fn draft_snapshot(&self) -> Drafts {
         let mut drafts = Vec::new();
         for (i, room) in self.rooms.iter().enumerate() {
+            if room.replay.is_some() {
+                continue;
+            }
             for source in room.sources() {
                 let text = if i == self.active && source.site == room.site {
                     read(self.input)

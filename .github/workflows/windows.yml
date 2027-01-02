@@ -30,7 +30,7 @@ jobs:
             if (!$binary.Contains($env:RUSTERINO_TWITCH_CLIENT_ID)) { throw "Missing Twitch client ID in executable" }
           }
           Copy-Item target/release/rusterino.exe Rusterino.exe
-          Compress-Archive -Path Rusterino.exe, README.md, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
+          Compress-Archive -Path Rusterino.exe, README.md, replay-sample.txt, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
           Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -106,7 +106,7 @@ jobs:
         run: |
           $sig = Get-AuthenticodeSignature .\Rusterino.exe
           if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Publisher signature verification failed" }
-          Compress-Archive -Path Rusterino.exe, README.md, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
+          Compress-Archive -Path Rusterino.exe, README.md, replay-sample.txt, LICENSE, PRIVACY.md, CODE_SIGNING.md -DestinationPath Rusterino-Windows-x64.zip
           Get-FileHash Rusterino.exe,Rusterino-Windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256.txt
       - uses: actions/upload-artifact@v4
         with:

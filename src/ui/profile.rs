@@ -325,6 +325,9 @@ impl Card {
 }
 impl App {
     pub(super) unsafe fn show_profile(&mut self, seq: u64, x: i32, y: i32) -> bool {
+        if self.replaying() {
+            return false;
+        }
         let Some(room) = self.rooms.get(self.active) else {
             return false;
         };

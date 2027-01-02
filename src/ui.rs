@@ -12,6 +12,7 @@ mod pacing;
 mod picker;
 mod picker_test;
 mod profile;
+mod replay;
 mod replies;
 mod scroll;
 mod settings;
@@ -498,6 +499,7 @@ unsafe extern "system" fn composer_proc(
     result
 }
 struct Room {
+    replay: Option<replay::Replay>,
     badges: crate::badges::Catalog,
     limit: usize,
     catalog: crate::catalog::Catalog,
@@ -524,7 +526,9 @@ struct Room {
 impl Room {
     fn placeholder(&self) {
         PLACEHOLDER.with_borrow_mut(|s| {
-            *s = if self.combined {
+            *s = if self.replay.is_some() {
+                "Enter H:MM:SS and press Enter".into()
+            } else if self.combined {
                 format!("Combined • Send to {:?} #{}", self.site, self.name)
             } else {
                 format!("Message #{}", self.name)
@@ -551,6 +555,7 @@ impl Room {
         events: Receiver<Event>,
     ) -> Self {
         Self {
+            replay: None,
             badges: Default::default(),
             limit: settings::DEFAULT_LIMIT,
             glide: Glide::default(),
@@ -865,6 +870,10 @@ impl App {
         self.select(next)
     }
     unsafe fn send(&mut self, keep: bool) {
+        if self.replaying() {
+            self.replay_control(None, self.width());
+            return;
+        }
         let Some(r) = self.rooms.get(self.active) else {
             self.join();
             return;
@@ -1007,7 +1016,7 @@ impl App {
     }
     fn workspace(&self) -> Vec<String> {
         let mut list = vec![format!("zoom={}", self.size)];
-        for r in &self.rooms {
+        for r in self.rooms.iter().filter(|r| r.replay.is_none()) {
             for (j, s) in r.sources().enumerate() {
                 let prefix = if j == 0 { "" } else { "link-" };
                 list.push(format!(
@@ -1020,7 +1029,20 @@ impl App {
                 list.push("combine".into())
             }
         }
-        list.push(format!("active={}", self.active));
+        let active = self
+            .rooms
+            .iter()
+            .take(self.active)
+            .filter(|r| r.replay.is_none())
+            .count()
+            .min(
+                self.rooms
+                    .iter()
+                    .filter(|r| r.replay.is_none())
+                    .count()
+                    .saturating_sub(1),
+            );
+        list.push(format!("active={active}"));
         list
     }
     fn save_workspace(&self) -> Result<()> {
@@ -1329,6 +1351,8 @@ impl App {
             94
         } else if self.thread.is_some() {
             threads::TOP
+        } else if self.replaying() {
+            chrome::HEIGHT + 36
         } else {
             chrome::HEIGHT + 4
         }
@@ -1393,6 +1417,11 @@ impl App {
         self.message_buttons.clear();
         self.contexts.clear();
         if let Some(r) = self.rooms.get_mut(self.active) {
+            if !self.joining
+                && let Some(replay) = &r.replay
+            {
+                replay.paint(dc, w);
+            }
             let in_thread = self.thread.is_some();
             let thread_rows = self.thread.as_ref().map(|t| {
                 let rows = t.filter(Room::timeline(
@@ -1410,7 +1439,11 @@ impl App {
                     h / 2,
                     w - 32,
                     32,
-                    "Waiting for chat messages",
+                    if r.replay.is_some() {
+                        "TwitchDownloader JSON or [HH:MM:SS] name: message"
+                    } else {
+                        "Waiting for chat messages"
+                    },
                     MUTED,
                     true,
                 )
@@ -1813,7 +1846,7 @@ impl App {
                             (replies::Action::Copy, w - 25),
                         ] {
                             if action == replies::Action::Reply
-                                && (l.name.is_empty() || l.local_echo)
+                                && (r.replay.is_some() || l.name.is_empty() || l.local_echo)
                             {
                                 continue;
                             }
@@ -1886,7 +1919,7 @@ impl App {
                 h / 2 + 18,
                 w - 20,
                 28,
-                "Ctrl + T   New channel      Ctrl + wheel   Zoom      Ctrl + W   Close",
+                "Ctrl + T   New channel      Ctrl + O   VOD replay      Ctrl + wheel   Zoom",
                 MUTED,
                 true,
             );
@@ -1928,13 +1961,26 @@ impl App {
         let top = h - composer_height();
         rect(dc, 0, top, w, composer_height(), FIELD);
         rect(dc, 0, top, w, 1, 0x353538);
-        glyph::smile(
-            dc,
-            w - EMOTE_BUTTON_WIDTH / 2,
-            h - 17,
-            10,
-            if self.picker.open { ACCENT } else { WHITE },
-        );
+        if self.replaying() {
+            label(
+                dc,
+                w - EMOTE_BUTTON_WIDTH,
+                top,
+                EMOTE_BUTTON_WIDTH,
+                composer_height(),
+                "Go",
+                ACCENT,
+                true,
+            )
+        } else {
+            glyph::smile(
+                dc,
+                w - EMOTE_BUTTON_WIDTH / 2,
+                h - 17,
+                10,
+                if self.picker.open { ACCENT } else { WHITE },
+            );
+        }
 
         if self.picker.open {
             self.draw_picker(dc, w, h);
@@ -2023,13 +2069,25 @@ impl App {
             return;
         }
         if y < self.chat_top() {
+            if self.replaying() && !self.joining {
+                self.replay_control(Some(x), w);
+                return;
+            }
             if self.thread.is_some() {
                 self.set_thread(None);
                 return;
             }
             if self.joining {
                 if x < 126 {
-                    let n = self.menu(&["Twitch".into(), "Kick".into(), "YouTube".into()], 12, 82);
+                    let mut choices = vec!["Twitch".into(), "Kick".into(), "YouTube".into()];
+                    if self.link_to.is_none() {
+                        choices.push("VOD Replay…".into())
+                    }
+                    let n = self.menu(&choices, 12, 82);
+                    if n == 4 {
+                        self.open_replay();
+                        return;
+                    }
                     if n > 0 {
                         self.provider = n - 1;
                         SetFocus(self.channel);
@@ -2046,6 +2104,10 @@ impl App {
 
         if y >= h - composer_height() {
             if x >= w - EMOTE_BUTTON_WIDTH {
+                if self.replaying() {
+                    self.replay_control(None, w);
+                    return;
+                }
                 if self.picker.open {
                     self.close_picker()
                 } else {
@@ -2151,7 +2213,13 @@ impl App {
                 if middle {
                     self.close(i)
                 } else {
-                    self.tab_menu(i, x, y)
+                    if self.rooms[i].replay.is_some() {
+                        if self.menu(&["Close replay".into()], x, y) == 1 {
+                            self.close(i)
+                        }
+                    } else {
+                        self.tab_menu(i, x, y)
+                    }
                 }
             }
         } else if self.picker.open {
@@ -2241,6 +2309,18 @@ impl App {
         };
         let body = Range::message(p.0).text(r.visible());
         let full = Range(Point(p.0, 0), Point(p.0, usize::MAX)).text(r.visible());
+        if r.replay.is_some() {
+            match self.menu(&["Copy message".into(), "Copy with username".into()], x, y) {
+                1 => {
+                    selection::copy(self.hw, &body);
+                }
+                2 => {
+                    selection::copy(self.hw, &full);
+                }
+                _ => {}
+            }
+            return;
+        }
         let mut items = vec![
             "Copy message".into(),
             "Copy with username".into(),
@@ -2334,6 +2414,11 @@ impl App {
         if self.panel.open {
             return self.panel_key(k, ctrl);
         }
+        if ctrl && k == 79 {
+            self.close_picker();
+            self.open_replay();
+            return true;
+        }
         if ctrl
             && !focus.is_null()
             && [self.input, self.channel, self.search].contains(&focus)
@@ -2366,6 +2451,12 @@ impl App {
         }
         if k == 27 && self.cancel_reply() {
             return true;
+        }
+        if self.replaying()
+            && !self.joining
+            && (matches!(k, 38 | 40 | 9) && !ctrl || ctrl && matches!(k, 38 | 40 | 69))
+        {
+            return false;
         }
         if ctrl && k == 69 {
             if self.picker.open {

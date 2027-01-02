@@ -566,6 +566,7 @@ impl App {
     pub(super) unsafe fn can_suggest(&self) -> bool {
         (self.testing || GetFocus() == self.input)
             && !self.joining
+            && !self.replaying()
             && !self.panel.open
             && !self.picker.open
             && self.card.is_none()

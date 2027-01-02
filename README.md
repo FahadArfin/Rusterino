@@ -28,6 +28,14 @@
 - **Reply without losing your place.** Mentions of your account light up in blue. Click a message for Reply and Copy, or use **Ctrl+↑ / ↓** to choose a message.
 - **Find the emote everyone is using.** Search Twitch, 7TV, BTTV and FFZ in Twitch rooms. The gray trending suggestion stays available for two seconds after its last match by default, then fades out. Choose 1, 2, 3, 5 or 10 seconds under **Settings → Messages → Autocomplete hold**. Press **Tab** to insert an emote followed by a space. Keep typing or press **Enter** to send.
 
+## Watch a Kick VOD with Twitch chat
+
+Press **Ctrl+O** or choose **+ → Twitch ▾ → VOD Replay**. Open a Twitch chat export from the same broadcast. Use TwitchDownloader JSON with comment offsets or UTF-8 text with one line per message, like the [sample replay](replay-sample.txt).
+
+Pause the video, enter the matching chat time in the bottom bar (for example `1:23:45`), and press **Enter** as you resume the video. Chat runs at 1×. Use **−5s** or **+5s** to adjust for different stream start times. If you pause or skip in Kick, pause the replay or enter a new time in Rusterino. The second clock value is the last message time.
+
+Replay is read-only and never sends chat. It runs without a browser extension and requires a local chat file. A Kick link or Twitch VOD URL alone cannot supply messages. Only one replay is open at a time. Opening a new export replaces it. The importer supports up to one million messages and 512 MiB of indexed message data.
+
 ## Memory tests
 
 Rusterino uses Rust 1.101.0 and native Windows controls. It runs without an embedded browser or video player.

@@ -140,7 +140,8 @@ impl Room {
         &self.sources().min_by_key(|s| s.site as usize).unwrap().name
     }
     pub(super) fn matches_handle(&self, site: Site, name: &str) -> bool {
-        site != Site::YouTube
+        self.replay.is_none()
+            && site != Site::YouTube
             && self.source(site).is_none()
             && self
                 .sources()
@@ -159,6 +160,9 @@ impl Room {
         }
     }
     pub(super) fn reconnect(&mut self, login: Login) {
+        if self.replay.is_some() {
+            return;
+        }
         if self.site != Site::Twitch {
             self.live()
         }
@@ -248,6 +252,9 @@ impl Room {
             dirty = true;
         }
         let before = self.visible_len();
+        if self.replay.is_some() {
+            return dirty | self.poll_replay(Instant::now());
+        }
         dirty |= self.tick(active);
         if !testing {
             dirty |= self.metrics.tick(
@@ -284,6 +291,9 @@ pub(super) struct ClosedTab {
 impl App {
     pub(super) fn remember_closed(&mut self, index: usize) {
         let mut room = self.rooms.remove(index);
+        if room.replay.is_some() {
+            return;
+        }
         let linked = std::mem::take(&mut room.linked);
         let combined = room.combined || room.restore_mix;
         let sources = std::iter::once(room)
@@ -349,7 +359,7 @@ impl App {
         self.select(index);
     }
 
-    fn source_count(&self) -> usize {
+    pub(super) fn source_count(&self) -> usize {
         self.rooms.iter().map(|r| 1 + r.linked.len()).sum()
     }
 
