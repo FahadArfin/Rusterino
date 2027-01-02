@@ -30,11 +30,13 @@
 
 ## Watch a Kick VOD with Twitch chat
 
-Press **Ctrl+O** or choose **+ → Twitch ▾ → VOD Replay**. Open a Twitch chat export from the same broadcast. Use TwitchDownloader JSON with comment offsets or UTF-8 text with one line per message, like the [sample replay](replay-sample.txt).
+Press **Ctrl+T** or click **+**, paste the public Twitch VOD link from the same broadcast, then press **Enter**. The first time, approve the optional 38 MiB [TwitchDownloaderCLI 1.56.7](https://github.com/lay295/TwitchDownloader/releases/tag/1.56.7) download from GitHub. Rusterino checks the package and executable hashes and runs the helper to fetch chat only. Close the replay tab to cancel. You can also paste another link into the replay time field.
+
+Use only chats you have permission to download. This third-party integration depends on Twitch replay availability and can stop working if Twitch changes its service. Restricted, missing or expired chat may be unavailable. **Ctrl+O** opens a local TwitchDownloader JSON export or timestamped UTF-8 text like the [sample replay](replay-sample.txt).
 
 Pause the video, enter the matching chat time in the bottom bar (for example `1:23:45`), and press **Enter** as you resume the video. Chat runs at 1×. Use **−5s** or **+5s** to adjust for different stream start times. If you pause or skip in Kick, pause the replay or enter a new time in Rusterino. The second clock value is the last message time.
 
-Replay is read-only and never sends chat. It runs without a browser extension and requires a local chat file. A Kick link or Twitch VOD URL alone cannot supply messages. Only one replay is open at a time. Opening a new export replaces it. The importer supports up to one million messages and 512 MiB of indexed message data.
+Replay is read-only and never sends chat. It runs without a browser extension. The pasted link identifies the broadcast. You control the replay time manually. Only one replay is open at a time. Opening a new export replaces it. The importer supports up to one million messages and 512 MiB of indexed message data.
 
 ## Memory tests
 

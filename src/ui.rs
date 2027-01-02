@@ -527,7 +527,7 @@ impl Room {
     fn placeholder(&self) {
         PLACEHOLDER.with_borrow_mut(|s| {
             *s = if self.replay.is_some() {
-                "Enter H:MM:SS and press Enter".into()
+                "Enter H:MM:SS or paste a Twitch VOD link".into()
             } else if self.combined {
                 format!("Combined • Send to {:?} #{}", self.site, self.name)
             } else {
@@ -846,7 +846,11 @@ impl App {
     }
     unsafe fn join(&mut self) {
         let site = SITES[self.provider];
-        let Some(name) = site.parse(&read(self.channel)) else {
+        let text = read(self.channel);
+        if self.try_vod(&text) {
+            return;
+        }
+        let Some(name) = site.parse(&text) else {
             self.say(if site == Site::YouTube {
                 "Paste a YouTube live URL or video ID"
             } else {
@@ -1440,7 +1444,7 @@ impl App {
                     w - 32,
                     32,
                     if r.replay.is_some() {
-                        "TwitchDownloader JSON or [HH:MM:SS] name: message"
+                        "Paste a Twitch VOD link below or open a chat export"
                     } else {
                         "Waiting for chat messages"
                     },
@@ -1909,7 +1913,7 @@ impl App {
                 h / 2 - 12,
                 w - 20,
                 28,
-                "Enter a Twitch or Kick channel, or a YouTube live URL.",
+                "Enter a channel, Twitch VOD link or YouTube live URL.",
                 WHITE,
                 true,
             );
@@ -2081,7 +2085,7 @@ impl App {
                 if x < 126 {
                     let mut choices = vec!["Twitch".into(), "Kick".into(), "YouTube".into()];
                     if self.link_to.is_none() {
-                        choices.push("VOD Replay…".into())
+                        choices.push("Open replay file…".into())
                     }
                     let n = self.menu(&choices, 12, 82);
                     if n == 4 {
@@ -2683,7 +2687,7 @@ pub unsafe fn run() {
         SendMessageW(e, 0xc5, 900, 0);
         e
     };
-    let channel = edit("");
+    let channel = edit("Channel or Twitch VOD link");
     let search = edit("");
     ShowWindow(search, SW_HIDE);
     ShowWindow(channel, SW_HIDE);
@@ -3159,6 +3163,9 @@ pub unsafe fn run() {
     }
     if !testing && a.normal_launch {
         let _ = a.save_workspace();
+    }
+    for replay in a.rooms.iter_mut().filter_map(|room| room.replay.as_mut()) {
+        replay.shutdown();
     }
 }
 #[test]

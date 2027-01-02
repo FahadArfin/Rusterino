@@ -1,4 +1,5 @@
 //! Read-only Twitch chat replay with an independent, monotonic clock.
+mod download;
 use super::*;
 use serde::{
     Deserialize, Serialize,
@@ -273,13 +274,21 @@ impl Archive {
 #[derive(Default)]
 pub(super) struct Replay {
     _owner: std::sync::Arc<()>,
-    pending: Option<Receiver<io::Result<Archive>>>,
+    pending: Option<Receiver<Result<Archive>>>,
+    progress: Option<Receiver<&'static str>>,
     archive: Option<Archive>,
     base: u32,
     running: Option<Instant>,
     shown: u32,
 }
 impl Replay {
+    pub(super) fn shutdown(&mut self) {
+        // Allow the worker to reap a running downloader and remove its temporary JSON.
+        if let Some(rx) = self.pending.take() {
+            self._owner = Default::default();
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
     fn position(&self, now: Instant) -> u32 {
         let elapsed = self.running.map_or(0, |start| {
             now.saturating_duration_since(start)
@@ -333,16 +342,24 @@ impl Room {
             return false;
         };
         let mut dirty = false;
+        if let Some(progress) = &r.progress
+            && let Some(msg) = progress.try_iter().last()
+        {
+            self.status = msg.into();
+            dirty = true;
+        }
         if let Some(rx) = &r.pending {
             match rx.try_recv() {
-                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Empty) => return dirty,
                 Ok(Ok(a)) => {
                     r.archive = Some(a);
                     self.status = "Press Play or enter a time below".into();
                 }
-                _ => self.status = "Could not read chat • Open a timestamped export".into(),
+                Ok(Err(e)) => self.status = e.into(),
+                _ => self.status = "Replay worker stopped".into(),
             }
             r.pending = None;
+            r.progress = None;
             dirty = true;
         }
         let ms = r.position(now);
@@ -399,7 +416,21 @@ impl App {
             .get(self.active)
             .is_some_and(|r| r.replay.is_some())
     }
+    pub(super) unsafe fn try_vod(&mut self, text: &str) -> bool {
+        let Some(parsed) = download::parse(text) else {
+            return false;
+        };
+        match parsed {
+            Err(e) => self.say(e),
+            Ok(_) if self.link_to.is_some() => self.say("Open a VOD in its own tab with Ctrl+T"),
+            Ok(id) => self.begin_replay(Some(id)),
+        }
+        true
+    }
     pub(super) unsafe fn open_replay(&mut self) {
+        self.begin_replay(None)
+    }
+    unsafe fn begin_replay(&mut self, vod: Option<String>) {
         let existing = self.rooms.iter().position(|r| r.replay.is_some());
         if existing.is_none() && self.source_count() >= 8 {
             self.say("Close a chat first • 8 channels maximum");
@@ -411,33 +442,59 @@ impl App {
                 .as_ref()
                 .is_some_and(|r| r.pending.is_some())
         }) {
-            self.say("Still indexing chat");
+            self.say("Replay is loading • Close the replay tab to cancel");
             return;
         }
-        let mut path = vec![0u16; 32768];
-        let filter = wide("Twitch chat exports (*.json, *.txt)\0*.json;*.txt\0");
-        let title = wide("Open Twitch replay • TwitchDownloader JSON or timestamped text");
-        let mut dlg = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: self.hw,
-            lpstrFile: path.as_mut_ptr(),
-            nMaxFile: path.len() as u32,
-            lpstrFilter: filter.as_ptr(),
-            lpstrTitle: title.as_ptr(),
-            Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
-            ..Default::default()
+        let (progress, updates) = channel();
+        let task: Box<dyn FnOnce(std::sync::Weak<()>) -> Result<Archive> + Send> = if let Some(id) =
+            vod
+        {
+            let dir = download::directory();
+            let install = !download::installed(&dir);
+            if install {
+                let prompt = wide(
+                    "Download TwitchDownloaderCLI 1.56.7 from lay295/TwitchDownloader on GitHub (38 MiB once)?\n\nRusterino verifies and runs this third-party helper to fetch public chat by video ID. No saved login is passed. Only download chat you have permission to use.",
+                );
+                if MessageBoxW(
+                    self.hw,
+                    prompt.as_ptr(),
+                    wide("Enable Twitch VOD chat downloads?").as_ptr(),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                ) != IDYES
+                {
+                    return;
+                }
+            }
+            Box::new(move |weak| download::fetch(id, dir, install, weak, progress))
+        } else {
+            let mut path = vec![0u16; 32768];
+            let filter = wide("Twitch chat exports (*.json, *.txt)\0*.json;*.txt\0");
+            let title = wide("Open Twitch replay • TwitchDownloader JSON or timestamped text");
+            let mut dlg = OPENFILENAMEW {
+                lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+                hwndOwner: self.hw,
+                lpstrFile: path.as_mut_ptr(),
+                nMaxFile: path.len() as u32,
+                lpstrFilter: filter.as_ptr(),
+                lpstrTitle: title.as_ptr(),
+                Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+                ..Default::default()
+            };
+            if GetOpenFileNameW(&mut dlg) == 0 {
+                return;
+            }
+            let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+            let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..len]));
+            Box::new(move |weak| {
+                load(path, weak).map_err(|_| "Could not read chat • Open a timestamped export")
+            })
         };
-        if GetOpenFileNameW(&mut dlg) == 0 {
-            return;
-        }
-        let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-        let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..len]));
         let (tx, rx) = sync_channel(1);
         let owner = std::sync::Arc::new(());
         let weak = std::sync::Arc::downgrade(&owner);
         if thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(load(path, weak));
+                let _ = tx.send(task(weak));
             })
             .is_err()
         {
@@ -451,10 +508,11 @@ impl App {
             sync_channel(1).1,
         );
         room.limit = self.prefs.limit;
-        room.status = "Indexing Twitch chat…".into();
+        room.status = "Opening Twitch chat…".into();
         room.replay = Some(Replay {
             _owner: owner,
             pending: Some(rx),
+            progress: Some(updates),
             ..Default::default()
         });
         self.stash();
@@ -473,6 +531,10 @@ impl App {
             self.open_replay();
             return;
         }
+        let input = read(self.input);
+        if button.is_none() && self.try_vod(&input) {
+            return;
+        }
         let now = Instant::now();
         let room = &mut self.rooms[self.active];
         let Some(r) = &mut room.replay else { return };
@@ -483,7 +545,6 @@ impl App {
         let ms = r.position(now);
         let playing = r.running.is_some();
         let end = a.end();
-        let input = read(self.input);
         let (target, run) = if button.is_none() && !input.trim().is_empty() {
             let Some(t) = timestamp(&input) else {
                 self.say("Enter H:MM:SS, MM:SS or seconds");
